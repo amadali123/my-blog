@@ -1,782 +1,2939 @@
-# Amad World V25 - V18 الكامل + V20 + V21 + V24 - المدموج النهائي - الملك 👑 - بدون اخطاء
-import os, time, hashlib, sqlite3, urllib.parse, requests, difflib, random, string, re
-from flask import Flask, request, jsonify, session, render_template_string
-app = Flask(__name__)
-app.secret_key = "amad-world-king-2026"
-app.config["MAX_CONTENT_LENGTH"] = 50*1024*1024
-DB = "amad.db"
-ADMIN_CODE = os.environ.get("ADMIN_CODE", "CHANGE_ME_IN_RENDER")
-SETTINGS = {"maintenance": False, "last_error": "لا يوجد خلل - كل شي تمام ✅", "admin_approved": False, "admin_pending": ""}
-def db():
-    c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
-def init():
-    c=db()
-    c.execute("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, password TEXT, is_king INTEGER DEFAULT 0, bio TEXT DEFAULT '', avatar TEXT DEFAULT '👑', created_at INTEGER)")
-    c.execute("CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, type TEXT, title TEXT, content TEXT, url TEXT, created_at INTEGER, views INTEGER DEFAULT 0, likes_count INTEGER DEFAULT 0)")
-    c.execute("CREATE TABLE IF NOT EXISTS saved(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, item_title TEXT, item_type TEXT, item_url TEXT, created_at INTEGER, UNIQUE(user_id, item_title))")
-    c.execute("CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id INTEGER, receiver_id INTEGER, text TEXT, created_at INTEGER, reply_to_text TEXT DEFAULT '', media_url TEXT DEFAULT '', media_type TEXT DEFAULT '', media_name TEXT DEFAULT '')")
-    c.execute("CREATE TABLE IF NOT EXISTS message_reactions(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER, user_id INTEGER, emoji TEXT, UNIQUE(message_id, user_id))")
-    c.execute("CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, created_at INTEGER, media_url TEXT DEFAULT '', media_type TEXT DEFAULT '')")
-    c.execute("CREATE TABLE IF NOT EXISTS blocks(id INTEGER PRIMARY KEY AUTOINCREMENT, blocker_id INTEGER, blocked_id INTEGER, UNIQUE(blocker_id, blocked_id))")
-    c.execute("CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, reporter_id INTEGER, reported_id INTEGER, reason TEXT, created_at INTEGER)")
-    c.execute("CREATE TABLE IF NOT EXISTS follows(id INTEGER PRIMARY KEY AUTOINCREMENT, follower_id INTEGER, following_id INTEGER, created_at INTEGER, UNIQUE(follower_id, following_id))")
-    c.execute("CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY AUTOINCREMENT, caller_id INTEGER, receiver_id INTEGER, type TEXT, created_at INTEGER)")
-    c.execute("CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, action TEXT, created_at INTEGER)")
-    c.execute("CREATE TABLE IF NOT EXISTS banned_users(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, username TEXT, reason TEXT, until INTEGER, permanent INTEGER DEFAULT 0)")
-    c.execute("CREATE TABLE IF NOT EXISTS likes(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, post_id INTEGER, created_at INTEGER, UNIQUE(user_id, post_id))")
-    c.execute("CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, post_id INTEGER, text TEXT, created_at INTEGER)")
-    c.execute("CREATE TABLE IF NOT EXISTS points(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, points INTEGER DEFAULT 0, views INTEGER DEFAULT 0, last_daily TEXT DEFAULT '')")
-    c.execute("CREATE TABLE IF NOT EXISTS user_badges(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, is_vip INTEGER DEFAULT 0, is_verified INTEGER DEFAULT 0, warn_count INTEGER DEFAULT 0)")
-    c.execute("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, created_at INTEGER)")
-    c.execute("CREATE TABLE IF NOT EXISTS saves(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, type TEXT, url TEXT, created_at INTEGER)")
-    for col in ["reply_to_text","media_url","media_type","media_name"]:
-        try: c.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT DEFAULT ''")
-        except: pass
-    for col in ["views","likes_count"]:
-        try: c.execute(f"ALTER TABLE posts ADD COLUMN {col} INTEGER DEFAULT 0")
-        except: pass
-    for col in ["media_url","media_type"]:
-        try: c.execute(f"ALTER TABLE stories ADD COLUMN {col} TEXT DEFAULT ''")
-        except: pass
-    k=c.execute("SELECT * FROM users WHERE username='amad'").fetchone()
-    if not k:
-        pw=hashlib.sha256("king123".encode()).hexdigest()
-        c.execute("INSERT INTO users(username,password,is_king,bio,avatar,created_at) VALUES(?,?,?,?,?,?)",("amad",pw,1,"الملك 👑 - صاحب Amad World","👑",int(time.time())))
-    c.commit(); c.close()
-init()
-def log_activity(username, action):
-    try:
-        c=db(); c.execute("INSERT INTO activity(username,action,created_at) VALUES(?,?,?)",(username,action,int(time.time()))); c.commit(); c.close()
-    except: pass
-def check_ban(uid):
-    c=db(); b=c.execute("SELECT * FROM banned_users WHERE user_id=?",(uid,)).fetchone()
-    if not b: c.close(); return None
-    if b["permanent"]==1: c.close(); return b
-    if b["until"] and int(time.time()) > b["until"]:
-        c.execute("DELETE FROM banned_users WHERE user_id=?",(uid,)); c.commit(); c.close(); return None
-    c.close(); return b
-def add_points(uid, amount, reason=""):
-    try:
-        c=db(); c.execute("INSERT OR IGNORE INTO points(user_id, points, views) VALUES(?,?,?)",(uid,0,0)); c.execute("UPDATE points SET points = points + ? WHERE user_id=?",(amount,uid)); c.commit(); c.close()
-    except: pass
-def get_user_points(uid):
-    c=db(); r=c.execute("SELECT * FROM points WHERE user_id=?",(uid,)).fetchone(); c.close(); return r["points"] if r else 0
-def get_user_views(uid):
-    c=db(); r=c.execute("SELECT COALESCE(SUM(views),0) as total FROM posts WHERE user_id=?",(uid,)).fetchone(); c.close(); return r["total"] or 0
-def is_admin_approved(): return SETTINGS.get("admin_approved", False)
-def cleanup_v18():
-    try:
-        c=db(); now=int(time.time())
-        rows=c.execute("SELECT id, media_url, media_type FROM messages WHERE created_at<? AND media_url!=''",(now-3*86400,)).fetchall()
-        for r in rows:
-            if r["media_type"]=="image" and len(r["media_url"] or "")>200000:
-                c.execute("UPDATE messages SET media_url='', media_type='deleted', text='📷 الصورة انحذفت بعد 3 ايام عشان ما تثقل قاعدة البيانات' WHERE id=?",(r["id"],))
-        rows2=c.execute("SELECT id FROM messages WHERE created_at<? AND media_type='video'",(now-1*86400,)).fetchall()
-        for r in rows2: c.execute("UPDATE messages SET media_url='', media_type='deleted', text='🎥 الفيديو انحذف بعد يوم واحد عشان ما يثقل قاعدة البيانات' WHERE id=?",(r["id"],))
-        c.execute("DELETE FROM stories WHERE created_at<?",(now-86400,))
-        rows3=c.execute("SELECT id FROM posts WHERE type='short' AND created_at<? AND url LIKE 'data:%'",(now-86400,)).fetchall()
-        for r in rows3: c.execute("UPDATE posts SET url='' WHERE id=?",(r["id"],))
-        c.commit(); c.close()
-    except: pass
-def fix_search(q):
-    q=(q or "").strip().lower()
-    words={"افلام":"افلام","فلم":"افلام","فيلم":"افلام","movies":"افلام","مسلسلات":"مسلسلات","مسلسل":"مسلسلات","series":"مسلسلات","انمي":"انميات","انميات":"انميات","anime":"انميات","العاب":"العاب","لعبة":"العاب","games":"العاب","سيارات":"سيارات","كرة":"كرة قدم","قدم":"كرة قدم","حرب":"حرب","ذكاء":"ذكاء","بنات":"بنات","اكشن":"اكشن","ببجي":"PUBG Mobile","بوبجي":"PUBG Mobile","فري فاير":"Free Fire","فيفا":"FIFA Mobile","رعب":"رعب","كوميدي":"كوميدي","حب":"حب"}
-    if q in words: return words[q]
-    m=difflib.get_close_matches(q, list(words.keys()), n=1, cutoff=0.6)
-    if m: return words[m[0]]
-    return q
-GAME_SITES=[{"name":"Steam - Free","url":"https://store.steampowered.com/search/?category2=3&specials=1&ndl=1"},{"name":"itch.io - Free","url":"https://itch.io/games/free"},{"name":"CrazyGames","url":"https://www.crazygames.com/"},{"name":"【entity-Poki¦canonical_name=Poki】","url":"https://poki.com/"},{"name":"Kongregate","url":"https://www.kongregate.com/"},{"name":"Miniclip","url":"https://www.miniclip.com/games/"},{"name":"Armor Games","url":"https://armorgames.com/"},{"name":"Newgrounds","url":"https://www.newgrounds.com/games/"}]
-MOVIE_SITES=[{"name":"Archive.org - مجاني + تحميل","url":"https://archive.org/details/movies","can_download":True},{"name":"【entity-Tubi¦canonical_name=Tubi】 - مجاني","url":"https://tubitv.com/","can_download":False},{"name":"【entity-Pluto TV¦canonical_name=Pluto TV】 - مجاني","url":"https://pluto.tv/","can_download":False},{"name":"Plex - مجاني","url":"https://watch.plex.tv/","can_download":False},{"name":"YouTube - Public Domain","url":"https://www.youtube.com/","can_download":False},{"name":"Internet Archive - Anime","url":"https://archive.org/details/animation","can_download":True}]
-def get_all_games(cat):
-    out=[]
-    try:
-        r=requests.get(f"https://www.freetogame.com/api/games?category={urllib.parse.quote(cat)}", timeout=5)
-        data=r.json() if isinstance(r.json(), list) else []
-        for g in data[:30]: out.append({"title":g.get("title","لعبة"),"desc":f"{g.get('short_description','لعبة مجانية')[:80]} - مجانية 100%","rating":"9.0","download":g.get("game_url","https://www.freetogame.com"),"play_url":g.get("game_url",""),"thumbnail":g.get("thumbnail",""),"server":"FreeToGame - Steam / مجاني قانوني","can_download":True,"genre":g.get("genre",""),"platform":g.get("platform","PC")})
-        if out: return out
-    except: pass
-    try:
-        cat_map={"سيارات":"racing","كرة قدم":"soccer","حرب":"shooter","ذكاء":"puzzle","بنات":"cooking","اكشن":"action"}
-        r=requests.get(f"https://api.rawg.io/api/games?key=8f6e1b3a2d1a4f3b8a1c2d3e4f5a6b7c&genres={cat_map.get(cat,'action')}&page_size=50", timeout=4)
-        for g in r.json().get("results",[])[:50]:
-            name=g.get("name","لعبة"); q=urllib.parse.quote(name); out.append({"title":name,"desc":f"لعبة {name} - مجانية","rating":str(round(float(g.get("rating",4.5))*2,1)),"download":f"https://apkpure.com/search?q={q}","play_url":f"https://store.steampowered.com/search/?term={q}","server":"سيرفر RAWG","can_download":True})
-        if out: return out
-    except Exception as e: SETTINGS["last_error"]=f"سيرفر RAWG فيه خلل: {str(e)[:80]}"
-    fallback={"سيارات":["Car Parking Multiplayer","Real Racing 3","Asphalt 9","Traffic Racer","Extreme Car Driving","Drift Max Pro","Bus Simulator","Truck Simulator","CarX Drift Racing","Hill Climb Racing","Need for Speed","Forza Horizon","BeamNG Drive","GTA San Andreas","MadOut 2","Traffic Rider","City Car Driving","Parking Master","Drift Hunters","Offroad Outlaws"],"كرة قدم":["eFootball 2026","Dream League Soccer","FIFA Mobile","Score Hero","Soccer Super Star","Penalty Shooters","Football Strike","Top Eleven","Soccer Stars","Mini Football","Real Football","World Soccer League","Flick Soccer","Head Ball 2","Soccer Manager","PES 2026","FIFA 2026","Football Manager","Soccer Cup","Super Soccer"],"حرب":["PUBG Mobile","Free Fire","Call of Duty Mobile","Sniper 3D","World War Heroes","Critical Ops","Fortnite","Apex Legends Mobile","Warzone Mobile","Battlefield Mobile","Modern Strike","Standoff 2","Counter Strike","Valorant Mobile","World of Tanks","Guns of Boom","Shadowgun","Dead Trigger","Zombie Shooter","Commando"],"ذكاء":["Brain Test","Chess","Sudoku","Candy Crush","Brain Out","Math Master","Wordle","2048","Ludo King","Rummy","Quiz Up","Brain Dots","Flow Free","Block Puzzle","Mahjong","Crossword","Memory Game","Puzzle Quest","Brain Age","Logic Games"],"بنات":["Cooking Fever","Dress Up","Makeup Games","Barbie Dreamhouse","My Talking Tom","Cooking Diary","Fashion Battle","Princess Salon","Candy Makeup","Hair Salon","Nail Salon","Baby Care","Pet Rescue","My Talking Angela","Doll House","Cooking Mama","Fashion Star","Makeup Salon","Princess Dress","Baking Games"],"اكشن":["Subway Surfers","Temple Run","Shadow Fight","Stickman Legends","Ninja Arashi","Run Race","Zombie Catchers","Plants vs Zombies","Clash of Clans","Brawl Stars","Clash Royale","Among Us","Stumble Guys","Fall Guys","Minecraft","GTA Vice City","Max Payne","Ninja Jump","Samurai Jack","Kung Fu Panda"]}
-    games=fallback.get(cat, fallback["اكشن"])
-    for g in games:
-        q=urllib.parse.quote(g); out.append({"title":g,"desc":f"لعبة {g} - مجانية - تلعبها من داخل Amad World","rating":"8.8","download":f"https://apkpure.com/search?q={q}","play_url":f"https://www.crazygames.com/search?q={q}","server":"سيرفر APKPure / CrazyGames","can_download":True})
-    return out
-def get_real_movies(query_or_year):
-    results=[]
-    try:
-        url=f"https://archive.org/advancedsearch.php?q=mediatype:movies+AND+title:({urllib.parse.quote(str(query_or_year))})&fl[]=identifier,title,description,downloads&rows=30&output=json"
-        r=requests.get(url, timeout=5)
-        for doc in r.json().get("response",{}).get("docs",[]):
-            ident=doc.get("identifier","")
-            if ident: results.append({"title":str(doc.get("title","فيلم"))[:60],"desc":str(doc.get("description","فيلم مجاني من Archive.org - حقيقي 100%")[:90]),"rating":"8.0","url":f"https://archive.org/embed/{ident}","download_url":f"https://archive.org/download/{ident}","can_download":True,"server":"Archive.org - مجاني حقيقي - تقدر تشوفه","real":True,"type":"فيلم"})
-    except Exception as e: SETTINGS["last_error"]=f"Archive.org فيه خلل: {str(e)[:80]}"
-    try:
-        r=requests.get(f"https://yts.mx/api/v2/list_movies.json?query_term={urllib.parse.quote(str(query_or_year))}&limit=30", timeout=5)
-        for m in (r.json().get("data",{}).get("movies",[]) or []): results.append({"title":m.get("title","فيلم"),"desc":f"فيلم {m.get('year','')} - موجود في YTS - للتحميل","rating":str(m.get("rating",7.0)),"url":m.get("url","https://yts.mx"),"download_url":m.get("url","https://yts.mx"),"can_download":True,"server":"YTS - للتحميل","real":True,"type":"فيلم"})
-    except Exception as e: SETTINGS["last_error"]=f"YTS فيه خلل: {str(e)[:80]}"
-    if not results:
-        try:
-            r=requests.get(f"https://api.themoviedb.org/3/search/movie?api_key=04c35731a5ee918f014970082a0088b1&query={urllib.parse.quote(str(query_or_year))}", timeout=5)
-            for m in r.json().get("results",[])[:20]: results.append({"title":m.get("title","فيلم"),"desc":f"معلومات فقط - {str(m.get('overview',''))[:70]}","rating":str(round(m.get("vote_average",7.0),1)),"url":f"https://tubitv.com/search/{urllib.parse.quote(m.get('title',''))}","download_url":"","can_download":False,"server":"TMDB - معلومات فقط / 【entity-Tubi¦canonical_name=Tubi】 - مجاني","real":False,"type":"فيلم"})
-        except: pass
-    try:
-        url2=f"https://archive.org/advancedsearch.php?q=mediatype:movies+AND+(title:({urllib.parse.quote(str(query_or_year))})+OR+collection:(anime))&fl[]=identifier,title,description&rows=10&output=json"
-        r2=requests.get(url2, timeout=4)
-        for doc in r2.json().get("response",{}).get("docs",[])[:5]:
-            ident=doc.get("identifier","")
-            if ident: results.append({"title":str(doc.get("title","مسلسل"))[:60],"desc":"مسلسل / أنمي مجاني من Archive.org","rating":"8.5","url":f"https://archive.org/embed/{ident}","download_url":f"https://archive.org/download/{ident}","can_download":True,"server":"Archive.org - مسلسلات / أنميات - مجاني + تحميل","real":True,"type":"مسلسل / أنمي"})
-    except: pass
-    return results
-def global_search(q):
-    fixed=fix_search(q); results=[]
-    for m in get_real_movies(q):
-        if q.lower() in m["title"].lower() or difflib.SequenceMatcher(None, q.lower(), m["title"].lower()).ratio()>0.4: results.append({"type":"فيلم","title":m["title"],"desc":m["desc"],"url":m["url"],"download_url":m.get("download_url",""),"can_download":m.get("can_download",False)})
-    for cat in ["سيارات","كرة قدم","حرب","ذكاء","بنات","اكشن"]:
-        for g in get_all_games(cat):
-            if fixed.lower() in g["title"].lower() or q.lower() in g["title"].lower(): results.append({"type":"لعبة","title":g["title"],"desc":g["desc"],"url":g.get("play_url",""),"download_url":g.get("download",""),"can_download":True})
-    return results
-YOUTUBE_SERVERS = ["https://piped.video/api/trending?region=US","https://pipedapi.kavin.rocks/trending?region=US","https://piped.video/api/trending?region=YE","https://pipedapi-libre.kavin.rocks/trending?region=US","https://piped.video/api/trending?region=SA","https://piped.video/api/trending?region=EG"]
-@app.route("/api/shorts-infinite")
-def shorts_infinite():
-    page=int(request.args.get("page",1)); per_page=20; all_shorts=[]
-    try:
-        c=db(); rows=c.execute("SELECT posts.*, users.username, users.avatar FROM posts JOIN users ON users.id=posts.user_id WHERE posts.type='short' ORDER BY posts.created_at DESC LIMIT 100").fetchall(); c.close()
-        for r in rows:
-            d=dict(r); url=d.get("url") or d.get("content") or ""; title=d.get("title") or "شورت"
-            if "youtube.com" in url or "youtu.be" in url:
-                m=re.search(r"(?:v=|shorts/|youtu\.be/)([a-zA-Z0-9_-]{11})", url)
-                if m: all_shorts.append({"id":f"local-{d['id']}","title":title,"username":d["username"],"avatar":d["avatar"],"video_url":f"https://www.youtube.com/embed/{m.group(1)}","is_youtube":True,"views":d.get("views",0),"likes":d.get("likes_count",0),"post_id":d["id"]})
-            elif url.startswith("data:"): all_shorts.append({"id":f"local-{d['id']}","title":title,"username":d["username"],"avatar":d["avatar"],"video_url":url,"is_youtube":False,"views":d.get("views",0),"likes":d.get("likes_count",0),"post_id":d["id"]})
-    except: pass
-    for server_url in YOUTUBE_SERVERS:
-        try:
-            r=requests.get(server_url, timeout=4); data=r.json() if isinstance(r.json(), list) else []
-            for v in data:
-                vid=v.get("url","").replace("/watch?v=","")
-                if vid and len(vid)==11: all_shorts.append({"id":f"yt-{vid}","title":v.get("title","شورت")[:70],"username":v.get("uploaderName","YouTube"),"avatar":"🎬","video_url":f"https://www.youtube.com/embed/{vid}","is_youtube":True,"views":v.get("views",0),"likes":0,"post_id":0})
-            if len(all_shorts)>100: break
-        except: continue
-    try:
-        offset=(page-1)*20; r=requests.get(f"https://archive.org/advancedsearch.php?q=mediatype:movies+AND+downloads:[100+TO+100000]&fl[]=identifier,title,description&rows=20&output=json&start={offset}", timeout=4)
-        for doc in r.json().get("response",{}).get("docs",[]):
-            ident=doc.get("identifier","")
-            if ident: all_shorts.append({"id":f"arc-{ident}","title":str(doc.get("title","فيديو"))[:70],"username":"Archive.org","avatar":"📚","video_url":f"https://archive.org/embed/{ident}","is_youtube":False,"views":0,"likes":0,"post_id":0})
-    except: pass
-    free_videos=["https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4","https://storage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"]
-    for i,fv in enumerate(free_videos): all_shorts.append({"id":f"free-{page}-{i}","title":f"فيديو مجاني - Amad World - {page}-{i}","username":"Amad World","avatar":"👑","video_url":fv,"is_youtube":False,"views":0,"likes":0,"post_id":0})
-    random.shuffle(all_shorts); start=(page-1)*per_page; end=start+per_page; page_shorts=all_shorts[start:end]
-    if not page_shorts: random.shuffle(all_shorts); page_shorts=all_shorts[:per_page]
-    return jsonify({"page":page,"shorts":page_shorts,"has_more":True,"total":len(all_shorts)})
-@app.route("/api/shorts-million")
-def shorts_million():
-    try:
-        r=requests.get("https://piped.video/api/trending?region=YE", timeout=5); data=r.json() if isinstance(r.json(), list) else []; out=[]
-        for v in data[:30]:
-            vid=v.get("url","").replace("/watch?v=","")
-            if vid: out.append({"id":vid,"title":v.get("title","شورت")[:60]})
-        if out: return jsonify(out)
-    except: pass
-    return jsonify([{"id":"9bZkp7q19f0","title":"شورت"},{"id":"dQw4w9WgXcQ","title":"شورت"},{"id":"kJQP7kiw5Fk","title":"شورت"},{"id":"JGwWNGJdvx8","title":"شورت"},{"id":"eKFTSSKCzWA","title":"شورت"}])
-@app.route("/api/shorts")
-def api_shorts(): return jsonify([{"id":"9bZkp7q19f0","title":"شورت"},{"id":"dQw4w9WgXcQ","title":"شورت"}])
-@app.route("/api/notes", methods=["GET"])
-def get_notes():
-    cutoff=int(time.time())-86400; c=db(); c.execute("DELETE FROM notes WHERE created_at<?",(cutoff,)); rows=c.execute("SELECT notes.*, users.username, users.avatar FROM notes JOIN users ON users.id=notes.user_id WHERE notes.created_at>? ORDER BY notes.created_at DESC",(cutoff,)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/notes", methods=["POST"])
-def add_note():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; text=(d.get("text","") or "").strip()[:60]
-    if not text: return jsonify({"error":"اكتب ملاحظة"}),400
-    c=db(); c.execute("DELETE FROM notes WHERE user_id=?",(session["uid"],)); c.execute("INSERT INTO notes(user_id,text,created_at) VALUES(?,?,?)",(session["uid"],text,int(time.time()))); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/notes/<int:note_id>/like", methods=["POST"])
-def like_note(note_id):
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    c=db(); note=c.execute("SELECT * FROM notes WHERE id=?",(note_id,)).fetchone()
-    if note: c.execute("INSERT INTO messages(sender_id,receiver_id,text,created_at) VALUES(?,?,?,?)",(session["uid"],note["user_id"],"❤️ تفاعل مع ملاحظتك",int(time.time()))); c.commit()
-    c.close(); return jsonify({"ok":True})
-@app.route("/api/chat-list")
-def chat_list_instagram():
-    if "uid" not in session: return jsonify([])
-    me=session["uid"]; c=db(); rows=c.execute("""SELECT users.id, users.username, users.avatar, users.is_king,
-        (SELECT text FROM messages WHERE (sender_id=? AND receiver_id=users.id) OR (sender_id=users.id AND receiver_id=?) ORDER BY created_at DESC LIMIT 1) as last_msg,
-        (SELECT created_at FROM messages WHERE (sender_id=? AND receiver_id=users.id) OR (sender_id=users.id AND receiver_id=?) ORDER BY created_at DESC LIMIT 1) as last_time,
-        (SELECT COUNT(*) FROM messages WHERE sender_id=users.id AND receiver_id=?) as unread_count
-        FROM users WHERE users.id != ? ORDER BY last_time DESC""",(me,me,me,me,me,me)).fetchall(); c.close()
-    out=[]
-    for r in rows:
-        d=dict(r)
-        if d["last_time"]:
-            diff=int(time.time())-d["last_time"]
-            if diff<60: d["time_text"]="الآن"
-            elif diff<3600: d["time_text"]=f"{diff//60}د"
-            elif diff<86400: d["time_text"]=f"{diff//3600}س"
-            else: d["time_text"]=f"{diff//86400}ي"
-        else: d["time_text"]=""; d["last_msg"]="ابدأ محادثة..."
-        out.append(d)
-    return jsonify(out)
-@app.route("/api/reels/<int:post_id>/comment", methods=["POST"])
-def reels_comment(post_id):
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO comments(user_id, post_id, text, created_at) VALUES(?,?,?,?)",(session["uid"],post_id,d.get("text",""),int(time.time()))); c.commit(); c.close(); add_points(session["uid"],10); return jsonify({"ok":True})
-@app.route("/api/reels/<int:post_id>/comments")
-def reels_get_comments(post_id):
-    c=db(); rows=c.execute("SELECT comments.*, users.username, users.avatar FROM comments JOIN users ON users.id=comments.user_id WHERE comments.post_id=? ORDER BY comments.created_at DESC LIMIT 20",(post_id,)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/game-sites")
-def game_sites(): return jsonify(GAME_SITES)
-@app.route("/api/movie-sites")
-def movie_sites(): return jsonify(MOVIE_SITES)
-@app.route("/api/maintenance")
-def maint_api(): return jsonify({"maintenance":SETTINGS["maintenance"]})
-@app.route("/api/profile/bio", methods=["POST"])
-def save_bio():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("UPDATE users SET bio=? WHERE id=?",(d.get("bio",""),session["uid"])); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/profile/avatar", methods=["POST"])
-def save_avatar():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("UPDATE users SET avatar=? WHERE id=?",(d.get("avatar","👑"),session["uid"])); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/profile/avatar-upload", methods=["POST"])
-def avatar_upload():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; avatar_url=d.get("avatar_url","")
-    if not avatar_url: return jsonify({"error":"اختر صورة"}),400
-    if len(avatar_url)>1000000: return jsonify({"error":"الصورة كبيرة - اختر صورة اصغر"}),400
-    c=db(); c.execute("UPDATE users SET avatar=? WHERE id=?",(avatar_url,session["uid"])); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/follow/<int:fid>", methods=["POST"])
-def follow_v18(fid):
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    me=session["uid"]
-    if me==fid: return jsonify({"error":"ما تقدر تتابع نفسك"}),400
-    c=db()
-    try: c.execute("INSERT INTO follows(follower_id,following_id,created_at) VALUES(?,?,?)",(me,fid,int(time.time()))); c.commit(); return jsonify({"ok":True,"followed":True})
-    except: c.execute("DELETE FROM follows WHERE follower_id=? AND following_id=?",(me,fid)); c.commit(); return jsonify({"ok":True,"followed":False})
-    finally: c.close()
-@app.route("/api/followers/<int:uid>")
-def followers_count(uid):
-    c=db(); n=c.execute("SELECT COUNT(*) as n FROM follows WHERE following_id=?",(uid,)).fetchone()["n"]; f=c.execute("SELECT COUNT(*) as n FROM follows WHERE follower_id=?",(uid,)).fetchone()["n"]; is_f=False
-    if "uid" in session:
-        r=c.execute("SELECT * FROM follows WHERE follower_id=? AND following_id=?",(session["uid"],uid)).fetchone(); is_f=r is not None
-    c.close(); return jsonify({"followers":n,"following":f,"is_following":is_f})
-@app.route("/api/follow-list/<int:uid>")
-def follow_list(uid):
-    c=db(); rows=c.execute("SELECT users.id, users.username, users.is_king FROM follows JOIN users ON users.id=follows.following_id WHERE follows.follower_id=?",(uid,)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/followers-list/<int:uid>")
-def followers_list(uid):
-    c=db(); rows=c.execute("SELECT users.id, users.username, users.is_king FROM follows JOIN users ON users.id=follows.follower_id WHERE follows.following_id=?",(uid,)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/chat/<int:oid>")
-def chat_v15(oid):
-    if "uid" not in session: return jsonify([])
-    me=session["uid"]; c=db(); blocked=c.execute("SELECT * FROM blocks WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?)",(me,oid,oid,me)).fetchone()
-    if blocked: c.close(); return jsonify({"blocked":True})
-    rows=c.execute("SELECT * FROM messages WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?) ORDER BY created_at ASC",(me,oid,oid,me)).fetchall(); out=[]
-    for r in rows:
-        d=dict(r); d["mine"]=(r["sender_id"]==me); reacts=c.execute("SELECT emoji, COUNT(*) as n FROM message_reactions WHERE message_id=? GROUP BY emoji",(r["id"],)).fetchall(); d["reactions"]=[{"emoji":x["emoji"],"count":x["n"]} for x in reacts]; my_react=c.execute("SELECT emoji FROM message_reactions WHERE message_id=? AND user_id=?",(r["id"],me)).fetchone(); d["my_reaction"]=my_react["emoji"] if my_react else ""; out.append(d)
-    c.close(); return jsonify(out)
-@app.route("/api/message", methods=["POST"])
-def msg_v15():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; to=int(d.get("to",1))
-    if to==session["uid"]: return jsonify({"error":"ما تقدر تراسل نفسك"}),400
-    c=db(); blocked=c.execute("SELECT * FROM blocks WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?)",(session["uid"],to,to,session["uid"])).fetchone()
-    if blocked: c.close(); return jsonify({"error":"محظور"}),400
-    reply_text=""
-    if d.get("reply_to"):
-        r=c.execute("SELECT text, media_name FROM messages WHERE id=?",(int(d.get("reply_to")),)).fetchone()
-        if r: reply_text=r["text"] or r["media_name"] or "رسالة"
-    c.execute("INSERT INTO messages(sender_id,receiver_id,text,created_at,reply_to_text,media_url,media_type,media_name) VALUES(?,?,?,?,?,?,?,?)",(session["uid"],to,d.get("text",""),int(time.time()),reply_text,d.get("media_url",""),d.get("media_type",""),d.get("media_name",""))); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/message/react", methods=["POST"])
-def react_msg():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; mid=int(d.get("message_id",0)); emoji=d.get("emoji","❤️"); c=db(); old=c.execute("SELECT * FROM message_reactions WHERE message_id=? AND user_id=?",(mid,session["uid"])).fetchone()
-    if old and old["emoji"]==emoji: c.execute("DELETE FROM message_reactions WHERE message_id=? AND user_id=?",(mid,session["uid"]))
-    else: c.execute("INSERT OR REPLACE INTO message_reactions(message_id,user_id,emoji) VALUES(?,?,?)",(mid,session["uid"],emoji))
-    c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/block/<int:bid>", methods=["POST"])
-def block_v18(bid):
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    c=db()
-    try: c.execute("INSERT INTO blocks(blocker_id,blocked_id) VALUES(?,?)",(session["uid"],bid)); c.commit()
-    except: pass
-    finally: c.close()
-    return jsonify({"ok":True})
-@app.route("/api/unblock/<int:bid>", methods=["POST"])
-def unblock_v18(bid):
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    c=db(); c.execute("DELETE FROM blocks WHERE blocker_id=? AND blocked_id=?",(session["uid"],bid)); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/report", methods=["POST"])
-def rep_v18():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO reports(reporter_id,reported_id,reason,created_at) VALUES(?,?,?,?)",(session["uid"],int(d.get("reported_id",0)),d.get("reason",""),int(time.time()))); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/admin/reports")
-def admin_reports():
-    if "uid" not in session: return jsonify([])
-    if not is_admin_approved(): return jsonify([])
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone(); c.close()
-    if not u or u["is_king"]!=1: return jsonify([])
-    c=db(); rows=c.execute("SELECT * FROM reports ORDER BY created_at DESC").fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/story-real", methods=["POST"])
-def story_real():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO stories(user_id,text,media_url,media_type,created_at) VALUES(?,?,?,?,?)",(session["uid"],d.get("caption",""),d.get("media_url",""),d.get("media_type",""),int(time.time()))); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/stories-real")
-def stories_real():
-    cutoff=int(time.time())-86400; c=db(); c.execute("DELETE FROM stories WHERE created_at<?",(cutoff,)); c.commit(); rows=c.execute("SELECT stories.*, users.username, users.avatar FROM stories JOIN users ON users.id=stories.user_id WHERE stories.created_at>? ORDER BY stories.created_at DESC",(cutoff,)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/call-start", methods=["POST"])
-def call_start():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO calls(caller_id,receiver_id,type,created_at) VALUES(?,?,?,?)",(session["uid"],int(d.get("to",1)),d.get("type","audio"),int(time.time()))); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/admin/add", methods=["POST"])
-def admin_add():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone(); c.close()
-    if not u or u["is_king"]!=1: return jsonify({"error":"الملك فقط"}),403
-    return jsonify({"ok":True})
-@app.route("/api/daily-gift", methods=["POST"])
-def daily_gift():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    uid=session["uid"]; today=time.strftime("%Y-%m-%d"); c=db(); c.execute("INSERT OR IGNORE INTO points(user_id, points, views) VALUES(?,?,?)",(uid,0,0)); r=c.execute("SELECT * FROM points WHERE user_id=?",(uid,)).fetchone()
-    if r and r["last_daily"]==today: c.close(); return jsonify({"error":"قد اخذت هديتك اليوم - ارجع بكرة 🎁"})
-    gift=random.randint(100,500); c.execute("UPDATE points SET points=points+?, last_daily=? WHERE user_id=?",(gift,today,uid)); c.commit(); c.close(); return jsonify({"ok":True,"gift":gift,"msg":f"🎁 هديتك اليومية: +{gift} نقطة!"})
-@app.route("/api/admin/give-badge", methods=["POST"])
-def give_badge():
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone()
-    if not u or u["is_king"]!=1: c.close(); return jsonify({"error":"الملك فقط"}),403
-    d=request.json or {}; target=int(d.get("user_id",0)); badge=d.get("badge","vip"); c.execute("INSERT OR IGNORE INTO user_badges(user_id) VALUES(?)",(target,))
-    if badge=="vip": c.execute("UPDATE user_badges SET is_vip=1 WHERE user_id=?",(target,))
-    if badge=="verified": c.execute("UPDATE user_badges SET is_verified=1 WHERE user_id=?",(target,))
-    if badge=="remove_vip": c.execute("UPDATE user_badges SET is_vip=0 WHERE user_id=?",(target,))
-    if badge=="remove_verified": c.execute("UPDATE user_badges SET is_verified=0 WHERE user_id=?",(target,))
-    c.commit(); c.close(); return jsonify({"ok":True,"msg":"تم ✅"})
-@app.route("/api/top-creator")
-def top_creator():
-    c=db(); rows=c.execute("SELECT users.id, users.username, users.avatar, (SELECT COUNT(*) FROM posts WHERE posts.user_id=users.id) as posts_count, (SELECT COALESCE(SUM(likes_count),0) FROM posts WHERE posts.user_id=users.id) as likes, (SELECT COUNT(*) FROM comments JOIN posts ON posts.id=comments.post_id WHERE posts.user_id=users.id) as comments_count, (SELECT COALESCE(SUM(views),0) FROM posts WHERE posts.user_id=users.id) as views, (SELECT COALESCE(points,0) FROM points WHERE points.user_id=users.id) as points, (SELECT is_vip FROM user_badges WHERE user_badges.user_id=users.id) as is_vip, (SELECT is_verified FROM user_badges WHERE user_badges.user_id=users.id) as is_verified FROM users ORDER BY (posts_count*10 + likes*5 + comments_count*10 + views) DESC LIMIT 3").fetchall(); c.close(); out=[]
-    for r in rows:
-        d=dict(r); d["score"]=(r["posts_count"]*10 + (r["likes"] or 0)*5 + (r["comments_count"] or 0)*10 + (r["views"] or 0)); out.append(d)
-    return jsonify(out)
-@app.route("/api/challenges")
-def challenges():
-    c=db(); top_video=c.execute("SELECT users.username, COUNT(*) as n FROM likes JOIN users ON users.id=likes.user_id JOIN posts ON posts.id=likes.post_id WHERE posts.type='short' GROUP BY users.id ORDER BY n DESC LIMIT 3").fetchall(); top_article=c.execute("SELECT users.username, COUNT(*) as n FROM likes JOIN users ON users.id=likes.user_id JOIN posts ON posts.id=likes.post_id WHERE posts.type='post' GROUP BY users.id ORDER BY n DESC LIMIT 3").fetchall(); top_points=c.execute("SELECT users.username, points.points FROM points JOIN users ON users.id=points.user_id ORDER BY points.points DESC LIMIT 3").fetchall(); c.close(); return jsonify({"top_video":[dict(r) for r in top_video],"top_article":[dict(r) for r in top_article],"top_points":[dict(r) for r in top_points]})
-@app.route("/api/admin/warn", methods=["POST"])
-def admin_warn():
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone()
-    if not u or u["is_king"]!=1: c.close(); return jsonify({"error":"الملك فقط"}),403
-    d=request.json or {}; target=int(d.get("user_id",0)); c.execute("INSERT OR IGNORE INTO user_badges(user_id) VALUES(?)",(target,)); c.execute("UPDATE user_badges SET warn_count = warn_count + 1 WHERE user_id=?",(target,)); c.commit(); b=c.execute("SELECT * FROM user_badges WHERE user_id=?",(target,)).fetchone(); target_user=c.execute("SELECT username FROM users WHERE id=?",(target,)).fetchone()
-    if b["warn_count"]>=3:
-        if b["is_verified"]:
-            until=int(time.time())+86400; c.execute("INSERT OR REPLACE INTO banned_users(user_id,username,reason,until,permanent) VALUES(?,?,?,?,?)",(target,target_user["username"],"3 تحذيرات - موثق - حظر يوم بس",until,0)); c.execute("UPDATE user_badges SET warn_count=0 WHERE user_id=?",(target,)); c.commit(); c.close(); return jsonify({"ok":True,"msg":f"@{target_user['username']} موثق ✅ - 3 تحذيرات - حظر يوم بس"})
-        else:
-            c.execute("INSERT OR REPLACE INTO banned_users(user_id,username,reason,until,permanent) VALUES(?,?,?,?,?)",(target,target_user["username"],"3 تحذيرات - سب",0,1)); c.commit(); c.close(); return jsonify({"ok":True,"msg":f"@{target_user['username']} مو موثق - 3 تحذيرات - حظر نهائي 🚫"})
-    c.commit(); c.close(); return jsonify({"ok":True,"msg":f"تحذير {b['warn_count']}/3 لـ @{target_user['username']}"})
-@app.route("/api/admin/request-access", methods=["POST"])
-def request_access():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone(); c.close()
-    if not u or u["is_king"]!=1: return jsonify({"error":"مو الملك"}),403
-    code=''.join(random.choices(string.digits, k=6)); SETTINGS["admin_pending"]=code; SETTINGS["admin_approved"]=False; print(f"🚨 طلب دخول للوحة الملك - الكود: {code}")
-    return jsonify({"ok":True,"msg":"تم ارسال طلب الموافقة للملك - انتظر موافقتك - شوف الكود في Logs"})
-@app.route("/api/admin/approve", methods=["POST"])
-def approve_admin():
-    d=request.json or {}; code=d.get("code","")
-    if code==ADMIN_CODE or code==SETTINGS.get("admin_pending",""):
-        SETTINGS["admin_approved"]=True; return jsonify({"ok":True,"msg":"✅ تمت الموافقة - هذا انت يا ملك"})
-    return jsonify({"error":"الكود غلط - ما تقدر تدخل - لازم موافقة الملك"}),403
-@app.route("/api/admin/cleanup", methods=["POST"])
-def admin_cleanup():
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone(); c.close()
-    if not u or u["is_king"]!=1: return jsonify({"error":"الملك فقط"}),403
-    cleanup_v18(); return jsonify({"ok":True,"msg":"تم تنظيف الصور بعد 3 ايام والفيديوهات بعد يوم ✅"})
-@app.route("/api/admin/diag-v17")
-def diag_v17():
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك - ادخل الكود فوق"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone(); c.close()
-    if not u or u["is_king"]!=1: return jsonify({"error":"الملك فقط"}),403
-    diag={"errors":[]}
-    try: c=db(); c.execute("SELECT COUNT(*) FROM users").fetchone(); c.close()
-    except Exception as e: diag["errors"].append(f"قاعدة البيانات فيها خلل: {str(e)}")
-    for name,url in [("Archive.org","https://archive.org"),("YTS","https://yts.mx"),("TMDB","https://api.themoviedb.org"),("RAWG","https://api.rawg.io"),("Piped","https://piped.video")]:
-        try:
-            r=requests.get(url, timeout=3)
-            if r.status_code>=500: diag["errors"].append(f"{name} - السيرفر خربان")
-        except: diag["errors"].append(f"{name} - ما يرد - السيرفر طايح")
-    try:
-        size=os.path.getsize(DB)/1024/1024; diag["db_size"]=f"{size:.2f} MB"
-        if size>50: diag["errors"].append(f"قاعدة البيانات كبيرة {size:.1f} MB - اضغط تنظيف")
-    except: pass
-    diag["maintenance"]=SETTINGS["maintenance"]; diag["msg"]="كل شي تمام ✅" if not diag["errors"] else f"فيه {len(diag['errors'])} خلل"
-    return jsonify(diag)
-@app.route("/api/admin/stats")
-def admin_stats_v18():
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone(); c.close()
-    if not u or u["is_king"]!=1: return jsonify({"error":"الملك فقط"}),403
-    c=db(); today=int(time.time())-86400; total_users=c.execute("SELECT COUNT(*) as n FROM users").fetchone()["n"]; posts_today=c.execute("SELECT COUNT(*) as n FROM posts WHERE created_at>?",(today,)).fetchone()["n"]; messages_today=c.execute("SELECT COUNT(*) as n FROM messages WHERE created_at>?",(today,)).fetchone()["n"]; stories_today=c.execute("SELECT COUNT(*) as n FROM stories WHERE created_at>?",(today,)).fetchone()["n"]; new_users_today=c.execute("SELECT COUNT(*) as n FROM users WHERE created_at>?",(today,)).fetchone()["n"]; total_posts=c.execute("SELECT COUNT(*) as n FROM posts").fetchone()["n"]; activity=c.execute("SELECT * FROM activity ORDER BY created_at DESC LIMIT 30").fetchall(); users_list=c.execute("SELECT id,username,is_king,bio,avatar,created_at FROM users ORDER BY created_at DESC").fetchall(); all_posts=c.execute("SELECT posts.*, users.username FROM posts JOIN users ON users.id=posts.user_id ORDER BY posts.created_at DESC LIMIT 50").fetchall(); banned=c.execute("SELECT * FROM banned_users").fetchall(); c.close(); return jsonify({"total_users":total_users,"posts_today":posts_today,"messages_today":messages_today,"stories_today":stories_today,"new_users_today":new_users_today,"total_posts":total_posts,"activity":[dict(r) for r in activity],"users":[dict(r) for r in users_list],"posts":[dict(r) for r in all_posts],"banned":[dict(r) for r in banned],"maintenance":SETTINGS["maintenance"],"last_error":SETTINGS["last_error"]})
-@app.route("/api/admin/delete-post/<int:pid>", methods=["POST"])
-def admin_delete_post(pid):
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone()
-    if not u or u["is_king"]!=1: c.close(); return jsonify({"error":"الملك فقط"}),403
-    c.execute("DELETE FROM posts WHERE id=?",(pid,)); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/admin/ban", methods=["POST"])
-def admin_ban():
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone()
-    if not u or u["is_king"]!=1: c.close(); return jsonify({"error":"الملك فقط"}),403
-    d=request.json or {}; target_id=int(d.get("user_id",0)); days=int(d.get("days",0)); reason=d.get("reason","مخالفة"); target=c.execute("SELECT * FROM users WHERE id=?",(target_id,)).fetchone()
-    if not target: c.close(); return jsonify({"error":"ما فيه"}),404
-    if target["is_king"]==1: c.close(); return jsonify({"error":"ما تقدر تحظر الملك"}),400
-    until=0 if days==0 else int(time.time())+days*86400; permanent=1 if days==0 else 0; c.execute("INSERT OR REPLACE INTO banned_users(user_id,username,reason,until,permanent) VALUES(?,?,?,?,?)",(target_id,target["username"],reason,until,permanent)); c.commit(); c.close(); log_activity(target["username"], f"تم حظره {'نهائياً' if days==0 else f'لمدة {days} يوم'}"); return jsonify({"ok":True,"msg":f"تم حظر @{target['username']} {'نهائياً' if days==0 else f'لمدة {days} يوم'} ✅"})
-@app.route("/api/admin/unban/<int:uid>", methods=["POST"])
-def admin_unban(uid):
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone()
-    if not u or u["is_king"]!=1: c.close(); return jsonify({"error":"الملك فقط"}),403
-    c.execute("DELETE FROM banned_users WHERE user_id=?",(uid,)); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/admin/delete-user/<int:uid>", methods=["POST"])
-def admin_delete_user(uid):
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone()
-    if not u or u["is_king"]!=1: c.close(); return jsonify({"error":"الملك فقط"}),403
-    target=c.execute("SELECT * FROM users WHERE id=?",(uid,)).fetchone()
-    if not target: c.close(); return jsonify({"error":"ما فيه"}),404
-    if target["is_king"]==1: c.close(); return jsonify({"error":"ما تقدر تحذف الملك"}),400
-    c.execute("DELETE FROM posts WHERE user_id=?",(uid,)); c.execute("DELETE FROM messages WHERE sender_id=? OR receiver_id=?",(uid,uid)); c.execute("DELETE FROM stories WHERE user_id=?",(uid,)); c.execute("DELETE FROM follows WHERE follower_id=? OR following_id=?",(uid,uid)); c.execute("DELETE FROM saved WHERE user_id=?",(uid,)); c.execute("DELETE FROM banned_users WHERE user_id=?",(uid,)); c.execute("DELETE FROM users WHERE id=?",(uid,)); c.commit(); c.close(); log_activity(target["username"], "تم حذفه نهائياً"); return jsonify({"ok":True,"msg":f"تم حذف @{target['username']} نهائياً ✅"})
-@app.route("/api/admin/maintenance", methods=["POST"])
-def admin_maint_v18():
-    if "uid" not in session: return jsonify({"error":"الملك فقط"}),403
-    if not is_admin_approved(): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone(); c.close()
-    if not u or u["is_king"]!=1: return jsonify({"error":"الملك فقط"}),403
-    SETTINGS["maintenance"]=not SETTINGS["maintenance"]; return jsonify({"ok":True,"maintenance":SETTINGS["maintenance"]})
-@app.route("/api/me")
-def api_me():
-    if "uid" not in session: return jsonify({"logged":False})
-    c=db(); r=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone(); c.close()
-    if not r: return jsonify({"logged":False})
-    return jsonify({"logged":True,"id":r["id"],"username":r["username"],"avatar":r["avatar"],"bio":r["bio"],"is_king":bool(r["is_king"]),"points":get_user_points(r["id"]),"views":get_user_views(r["id"])})
-@app.route("/api/signup", methods=["POST"])
-def api_signup():
-    d=request.json or {}; u=(d.get("username") or "").strip(); p=d.get("password") or ""
-    if not u or not p: return jsonify({"error":"اكتب اسم وكلمة سر"}),400
-    pw=hashlib.sha256(p.encode()).hexdigest(); c=db()
-    try: c.execute("INSERT INTO users(username,password,created_at) VALUES(?,?,?)",(u,pw,int(time.time()))); c.commit(); uid=c.execute("SELECT id FROM users WHERE username=?",(u,)).fetchone()["id"]; c.close(); session["uid"]=uid; session["username"]=u; log_activity(u,"سجل حساب جديد"); return jsonify({"ok":True,"username":u})
-    except: c.close(); return jsonify({"error":"الاسم موجود"}),400
-@app.route("/api/register", methods=["POST"])
-def reg_v18():
-    d=request.json or {}; u=(d.get("username") or "").lower().strip()
-    if len(u)<5: return jsonify({"error":"اليوزر 5 حروف وما فوق"}),400
-    pw=hashlib.sha256((d.get("password") or "").encode()).hexdigest(); c=db()
-    try:
-        c.execute("INSERT INTO users(username,password,created_at) VALUES(?,?,?)",(u,pw,int(time.time()))); c.commit(); uid=c.execute("SELECT id FROM users WHERE username=?",(u,)).fetchone()["id"]; c.execute("INSERT OR IGNORE INTO follows(follower_id,following_id,created_at) VALUES(?,?,?)",(uid,1,int(time.time()))); c.commit()
-    except: c.close(); return jsonify({"error":"اليوزر موجود"}),400
-    c.close(); log_activity(u, "سجل حساب جديد 🆕"); add_points(uid, 100, "حساب جديد"); return jsonify({"ok":True})
-@app.route("/api/login", methods=["POST"])
-def api_login():
-    d=request.json or {}; pw=hashlib.sha256((d.get("password") or "").encode()).hexdigest(); c=db(); r=c.execute("SELECT * FROM users WHERE username=? AND password=?",((d.get("username") or "").lower().strip(),pw)).fetchone(); c.close()
-    if not r: return jsonify({"error":"خطأ في الدخول"}),401
-    b=check_ban(r["id"])
-    if b:
-        if b["permanent"]: return jsonify({"error":"انت محظور نهائياً"}),403
-        else: return jsonify({"error":f"انت محظور حتى {time.strftime('%Y-%m-%d %H:%M', time.localtime(b['until']))}"}),403
-    session["uid"]=r["id"]; session["username"]=r["username"]; SETTINGS["admin_approved"]=False; log_activity(r["username"],"دخل الموقع"); return jsonify({"ok":True,"username":r["username"]})
-@app.route("/api/logout", methods=["POST"])
-def api_logout():
-    session.clear(); return jsonify({"ok":True})
-@app.route("/api/profile/<int:uid>")
-def api_profile(uid):
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(uid,)).fetchone()
-    if not u: c.close(); return jsonify({"error":"ما فيه"}),404
-    followers=c.execute("SELECT COUNT(*) as n FROM follows WHERE following_id=?",(uid,)).fetchone()["n"]; following=c.execute("SELECT COUNT(*) as n FROM follows WHERE follower_id=?",(uid,)).fetchone()["n"]; pc=c.execute("SELECT COUNT(*) as n FROM posts WHERE user_id=?",(uid,)).fetchone()["n"]; c.close()
-    return jsonify({"id":u["id"],"username":u["username"],"avatar":u["avatar"],"bio":u["bio"],"is_king":bool(u["is_king"]),"followers":followers,"following":following,"posts_count":pc})
-@app.route("/api/profile/<int:uid>/follow-and-chat", methods=["POST"])
-def api_follow(uid):
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    me=session["uid"]
-    if me==uid: return jsonify({"error":"هذا ملفك"}),400
-    c=db()
-    try: c.execute("INSERT INTO follows(follower_id,following_id,created_at) VALUES(?,?,?)",(me,uid,int(time.time()))); c.commit(); followed=True
-    except: followed=True
-    c.close(); return jsonify({"ok":True,"followed":followed,"can_chat":True,"chat_with":uid})
-@app.route("/api/profile/<int:uid>/posts")
-def api_profile_posts(uid):
-    c=db(); rows=c.execute("SELECT * FROM posts WHERE user_id=? ORDER BY created_at DESC LIMIT 50",(uid,)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/post", methods=["POST"])
-def api_post():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO posts(user_id,type,title,content,url,created_at) VALUES(?,?,?,?,?,?)",(session["uid"],d.get("type","post"),d.get("title",""),d.get("content",""),d.get("url",""),int(time.time()))); c.commit(); c.close(); add_points(session["uid"],50,"نشر"); return jsonify({"ok":True})
-@app.route("/api/post-short-upload", methods=["POST"])
-def api_post_short():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO posts(user_id,type,title,content,url,created_at) VALUES(?,?,?,?,?,?)",(session["uid"],"short",d.get("title","شورت"),d.get("content",""),d.get("video_url",""),int(time.time()))); c.commit(); c.close(); add_points(session["uid"],50,"نشر شورت"); return jsonify({"ok":True})
-@app.route("/api/post/<int:pid>/like", methods=["POST"])
-def api_like(pid):
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    c=db()
-    try:
-        c.execute("INSERT INTO likes(user_id,post_id,created_at) VALUES(?,?,?)",(session["uid"],pid,int(time.time()))); c.execute("UPDATE posts SET likes_count=likes_count+1 WHERE id=?",(pid,)); c.commit(); owner=c.execute("SELECT user_id FROM posts WHERE id=?",(pid,)).fetchone()
-        if owner: add_points(owner["user_id"], 10, "لايك")
-        add_points(session["uid"], 5, "تفاعل")
-    except: pass
-    finally: c.close()
-    return jsonify({"ok":True})
-@app.route("/api/post/<int:pid>/view", methods=["POST"])
-def api_view(pid):
-    c=db(); c.execute("UPDATE posts SET views=views+1 WHERE id=?",(pid,)); owner=c.execute("SELECT user_id FROM posts WHERE id=?",(pid,)).fetchone(); c.commit(); c.close()
-    if owner: add_points(owner["user_id"], 1, "مشاهدة")
-    return jsonify({"ok":True})
-@app.route("/api/post/<int:pid>/comment", methods=["POST"])
-def comment_post_v18(pid):
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO comments(user_id, post_id, text, created_at) VALUES(?,?,?,?)",(session["uid"],pid,d.get("text",""),int(time.time()))); c.commit(); c.close(); c=db(); owner=c.execute("SELECT user_id FROM posts WHERE id=?",(pid,)).fetchone(); c.close()
-    if owner: add_points(owner["user_id"], 20, "تعليق")
-    add_points(session["uid"], 10, "تعليق"); return jsonify({"ok":True})
-@app.route("/api/feed")
-def api_feed():
-    cleanup_v18(); c=db(); rows=c.execute("SELECT posts.*, users.username, users.avatar FROM posts JOIN users ON users.id=posts.user_id ORDER BY posts.created_at DESC LIMIT 50").fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/search")
-def api_search():
-    q=request.args.get("q",""); fixed=fix_search(q); results=global_search(q); return jsonify({"fixed":fixed,"results":results,"query":q})
-@app.route("/api/search-users")
-def api_search_users():
-    q=request.args.get("q","").strip().lower().replace("@","")
-    if not q: return jsonify([])
-    c=db(); rows=c.execute("SELECT id,username,avatar,bio,is_king FROM users WHERE username LIKE ? LIMIT 20",(f"%{q}%",)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/search-movie")
-def api_search_movie():
-    q=request.args.get("q","").strip()
-    if not q: return jsonify({"found":False,"msg":"اكتب اسم الفيلم"})
-    results=get_real_movies(q)
-    filtered=[r for r in results if q.lower() in r["title"].lower() or difflib.SequenceMatcher(None, q.lower(), r["title"].lower()).ratio()>0.4]
-    if not filtered: return jsonify({"found":False,"msg":f"❌ الفيلم '{q}' مو موجود في المواقع المجانية - لا نكذب عليك - جرب فيلم ثاني من 2023 أو 2024","results":[]})
-    return jsonify({"found":True,"msg":f"✅ لقينا {len(filtered)} فيلم","results":filtered})
-@app.route("/api/list-real")
-def list_real():
-    year=request.args.get("year","2024"); results=get_real_movies(year)
-    if not results: return jsonify({"found":False,"msg":f"ما فيه افلام مجانية حقيقية لـ {year} - جرب 2023 أو 2024","results":[]})
-    return jsonify({"found":True,"results":results})
-@app.route("/api/list")
-def api_list():
-    if SETTINGS["maintenance"]: return jsonify([])
-    t=request.args.get("type","movies"); cat=request.args.get("cat","سيارات")
-    if t=="games": return jsonify(get_all_games(cat))
-    return jsonify([])
-@app.route("/api/find-game")
-def api_find_game():
-    q=request.args.get("q",""); qq=urllib.parse.quote(q); return jsonify({"url":f"https://apkpure.com/search?q={qq}"})
-@app.route("/api/movies/<int:year>")
-def api_movies_year(year): return jsonify(get_real_movies(year))
-@app.route("/api/games/<cat>")
-def api_games(cat): return jsonify(get_all_games(cat))
-@app.route("/api/stories")
-def api_stories():
-    c=db(); rows=c.execute("SELECT stories.*, users.username, users.avatar FROM stories JOIN users ON users.id=stories.user_id ORDER BY stories.created_at DESC LIMIT 30").fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/story", methods=["POST"])
-def api_story():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO stories(user_id,text,created_at,media_url,media_type) VALUES(?,?,?,?,?)",(session["uid"],d.get("text",""),int(time.time()),d.get("media_url",""),d.get("media_type",""))); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/users")
-def api_users():
-    c=db(); rows=c.execute("SELECT id,username,avatar,is_king,bio FROM users ORDER BY is_king DESC").fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/messages/<int:uid>")
-def api_get_messages(uid):
-    if "uid" not in session: return jsonify([])
-    me=session["uid"]; c=db(); rows=c.execute("SELECT * FROM messages WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?) ORDER BY created_at ASC LIMIT 100",(me,uid,uid,me)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/messages", methods=["POST"])
-def api_send_message():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db(); c.execute("INSERT INTO messages(sender_id,receiver_id,text,created_at,reply_to_text,media_url,media_type,media_name) VALUES(?,?,?,?,?,?,?,?)",(session["uid"],d.get("receiver_id"),d.get("text",""),int(time.time()),d.get("reply_to",""),d.get("media_url",""),d.get("media_type",""),d.get("media_name",""))); c.commit(); c.close(); return jsonify({"ok":True})
-@app.route("/api/save", methods=["POST"])
-def api_save():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    d=request.json or {}; c=db()
-    try: c.execute("INSERT INTO saved(user_id,item_title,item_type,item_url,created_at) VALUES(?,?,?,?,?)",(session["uid"],d.get("title",""),d.get("type",""),d.get("url",""),int(time.time()))); c.commit()
-    except: pass
-    finally: c.close()
-    return jsonify({"ok":True})
-@app.route("/api/saved")
-def api_saved():
-    if "uid" not in session: return jsonify([])
-    c=db(); rows=c.execute("SELECT * FROM saved WHERE user_id=? ORDER BY created_at DESC",(session["uid"],)).fetchall(); c.close(); return jsonify([dict(r) for r in rows])
-@app.route("/api/check-rewards")
-def api_rewards():
-    if "uid" not in session: return jsonify({"error":"سجل دخول"}),401
-    uid=session["uid"]; pts=get_user_points(uid); views=get_user_views(uid); c=db(); c.execute("INSERT OR IGNORE INTO user_badges(user_id) VALUES(?)",(uid,)); b=c.execute("SELECT * FROM user_badges WHERE user_id=?",(uid,)).fetchone(); unlocked=[]
-    if (views>=10000 or pts>=1000000) and not (b["is_vip"] and b["is_verified"]):
-        c.execute("UPDATE user_badges SET is_vip=1, is_verified=1 WHERE user_id=?",(uid,)); c.commit(); unlocked=["VIP 👑","توثيق ✅"]
-    c.close(); return jsonify({"points":pts,"views":views,"need_points":max(0,1000000-pts),"need_views":max(0,10000-views),"unlocked":unlocked,"is_vip":b["is_vip"],"is_verified":b["is_verified"]})
-@app.route("/api/claim-daily", methods=["POST"])
-def api_daily(): return daily_gift()
-@app.route("/api/admin-request", methods=["POST"])
-def api_admin_req():
-    SETTINGS["admin_pending"]="طلب دخول"; return jsonify({"ok":True,"msg":"📩 تم ارسال طلب للملك"})
-@app.route("/api/admin-approve", methods=["POST"])
-def api_admin_approve():
-    d=request.json or {}
-    if d.get("code")==ADMIN_CODE: SETTINGS["admin_approved"]=True; return jsonify({"ok":True})
-    return jsonify({"error":"كود الملك غلط"}),403
-@app.route("/api/admin-stats")
-def api_admin_stats_v24():
-    if not SETTINGS.get("admin_approved"): return jsonify({"error":"لازم موافقة الملك"}),403
-    c=db(); uc=c.execute("SELECT COUNT(*) as n FROM users").fetchone()["n"]; pc=c.execute("SELECT COUNT(*) as n FROM posts").fetchone()["n"]; mc=c.execute("SELECT COUNT(*) as n FROM messages").fetchone()["n"]; c.close()
-    return jsonify({"users":uc,"posts":pc,"messages":mc,"maintenance":SETTINGS["maintenance"],"last_error":SETTINGS["last_error"]})
-@app.route("/api/toggle-maintenance", methods=["POST"])
-def api_maint_v24():
-    if not SETTINGS.get("admin_approved"): return jsonify({"error":"لازم موافقة"}),403
-    SETTINGS["maintenance"]=not SETTINGS["maintenance"]; return jsonify({"maintenance":SETTINGS["maintenance"]})
-@app.route("/api/cleanup", methods=["POST"])
-def api_cleanup():
-    cleanup_v18(); return jsonify({"ok":True})
-@app.before_request
-def check_maintenance_and_cleanup():
-    if SETTINGS["maintenance"] and request.path.startswith("/api/list"):
-        return jsonify({"error":"maintenance"}),503
-    if random.randint(1,100)==1: cleanup_v18()
-HOME = """<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Amad World V25</title><style>
-body{font-family:sans-serif;background:#f0f2f5;margin:0;padding:10px} header{background:#fff;padding:15px;border-radius:15px;text-align:center} .card{background:#fff;padding:14px;margin:10px 0;border-radius:15px} button{background:#00aaff;color:#fff;border:0;padding:9px 15px;border-radius:20px;margin:3px;font-weight:bold} button.red{background:#ff3333} button.orange{background:#ff8800} button.green{background:#00cc66} button.purple{background:#9b59b6} button.year{background:#FFD700;color:#000} input,select,textarea{padding:10px;width:90%;margin:5px;border-radius:10px;border:1px solid #ddd} #reelsSwipe{height:82vh;overflow-y:scroll;scroll-snap-type:y mandatory;border-radius:15px;background:#000;margin:10px 0;display:none} .reelItem{height:82vh;scroll-snap-align:start;background:#000;display:flex;flex-direction:column;justify-content:center;align-items:center;color:#fff;padding:10px;position:relative} .reelItem iframe{width:100%;height:62vh;border-radius:12px;border:0} .chatbox{height:260px;overflow:auto;background:#f5f5f5;padding:10px;border-radius:10px} .msg{padding:8px;margin:5px;border-radius:10px;background:#fff} .msg.mine{background:#d8f0ff;text-align:left} .playerBox{background:#000;padding:10px;border-radius:15px;text-align:center;color:#fff} .playerBox iframe{width:100%;height:260px;border-radius:12px;border:0} .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px} .item{background:#f9f9f9;padding:10px;border-radius:12px;text-align:center} .avatar{font-size:60px;text-align:center} .profileTabs button{background:#eee;color:#000} .profileTabs button.active{background:#00aaff;color:#fff}
-</style></head><body>
-<div id="maintenanceBanner" style="display:none;background:red;color:#fff;padding:15px;text-align:center;border-radius:15px"><h2>🚨 الموقع قيد الصيانة 🚨</h2><p>الملك يصلح الموقع الآن 👑</p></div>
-<header><div style="font-size:32px">👑</div><h1>Amad World V25</h1><p>الملك 👑 - V18 الكامل + V20 + V21 + V24 - كل العاب العالم + كل الافلام مجاناً</p><button onclick="window.location.href='/login'">تسجيل الدخول</button><button onclick="openProfile()">👤 ملفي الشخصي</button></header>
-<div id="topCreatorBar" style="background:linear-gradient(90deg,#FFD700,#FFA500);padding:12px;border-radius:15px;text-align:center;font-weight:bold;margin:10px 0">🔥 جاري تحميل صانع المحتوى الأول...</div>
-<div class="card" style="border:2px solid #00aaff;background:#f0f9ff"><h3>🌍 كل العاب العالم + كل الأفلام مجاناً - في مكان واحد</h3><p>احنا ما نحط شي في سيرفرنا، احنا نجيب لك من مواقع موثوقة، وتشغلها من داخل Amad World.</p><button onclick="loadGamesCat('سيارات')">🎮 كل الألعاب المجانية</button><button onclick="showSection('movies')">🎬 كل الأفلام المجانية</button><p style="font-size:12px;color:#888">الألعاب من: Steam - itch.io - CrazyGames - Poki - Kongregate | الأفلام من: Archive.org - Tubi - Plex - Pluto TV</p></div>
-<div class="card" style="border:2px solid gold;background:#fffbe6"><h3>👑 كيف تحصل على VIP وتوثيق مجاناً؟</h3><p>🎁 <b>اذا حصلت على 10000 مشاهدة</b>، أو <b>جمعت 1000000 نقطة</b>، تحصل على <b>VIP 👑 + توثيق ✅ مجاناً</b></p><p>📊 نقاطك: <span id="myPoints">0</span> | 👀 مشاهداتك: <span id="myViews">0</span> | باقي لك: <span id="needPoints"></span></p><button class="green" onclick="claimDaily()">🎁 خذ هديتك اليومية - نقاط</button><button onclick="checkRewards()">🔍 تحقق هل تستحق VIP؟</button><p id="rewardMsg"></p></div>
-<div class="card"><h3>🏆 التحديات - على نقاط</h3><div id="challengesBox">جاري تحميل التحديات...</div></div>
-<div class="card"><h3>🔍 البحث - عن المستخدمين والافلام والالعاب - بدون كذب</h3><input id="searchInput" placeholder="ابحث عن شخص @ahmed - او فيلم - او لعبة..."><button onclick="doSearch()">🔍 بحث</button><button onclick="searchUsers()">👤 بحث عن اشخاص</button><button class="purple" onclick="voiceSearch()">🎤 بحث صوتي</button><button onclick="searchMovieReal()">🎬 بحث فيلم حقيقي فقط</button><p id="searchFix" style="font-size:12px;color:#888"></p><div id="searchResults"></div><div id="searchUsersResults"></div></div>
-<div id="profileBox" class="card" style="display:none"><div class="avatar" id="profileAvatar">👑</div><img id="myAvatarPreview" src="" style="width:80px;height:80px;border-radius:50%;object-fit:cover;display:none;margin:auto"><h2 id="profileUsername">@amad</h2><p id="profileBio">البايو...</p><p id="profileStats">المتابعين: 0 | يتابع: 0 | المنشورات: 0</p><div id="profileActions" style="margin:10px 0"><button id="profileFollowBtn" class="green" onclick="followProfileUser()">+ متابعة</button><button id="profileChatBtn" style="display:none" class="purple" onclick="chatFromProfile()">💬 مراسلة</button></div><div><h4>👤 صورة البروفايل - من الاستوديو</h4><label style="background:#eee;padding:10px;border-radius:15px;display:inline-block;cursor:pointer">📷 اختر صورة من الاستوديو <input type="file" id="avatarFile" accept="image/*" style="display:none" onchange="uploadAvatar()"></label></div><div><input id="editBio" placeholder="البايو..."><button class="green" onclick="saveBio()">حفظ البايو</button></div><div><select id="editAvatar"><option>👑</option><option>😎</option><option>🔥</option><option>⚽</option><option>🎮</option><option>🍥</option><option>🦸</option><option>😂</option></select><button onclick="saveAvatar()">حفظ صورة البروفايل - ايموجي</button></div><div class="profileTabs"><button id="tabPosts" class="active" onclick="showProfileTab('posts')">📝 منشوراتي</button><button id="tabSaved" onclick="showProfileTab('saved')">💾 المحفوظات</button><button id="tabFollowers" onclick="showProfileTab('followers')">👥 المتابعين</button><button id="tabFollowing" onclick="showProfileTab('following')">👤 اللي اتابعهم</button></div><div id="profileContent"></div><hr><h4>📝 انشر شي جديد - مقال او شورت</h4><select id="postType"><option value="post">📝 مقال / منشور</option><option value="short">🎞️ شورت</option></select><input id="postTitle" placeholder="عنوان المنشور"><textarea id="postContent" placeholder="اكتب مقالك هنا..."></textarea><input id="postUrl" placeholder="رابط فيديو الشورت - من يوتيوب"><button class="green" onclick="addPost()">+ نشر</button><hr><h4>🎞️ نشر شورت - من الاستوديو</h4><input id="shortTitle" placeholder="عنوان الشورت"><label style="background:#eee;padding:10px;border-radius:15px;display:inline-block;cursor:pointer">🎥 اختر فيديو من الاستوديو <input type="file" id="shortFile" accept="video/*" style="display:none" onchange="uploadShort()"></label><p id="shortCompressStatus"></p></div>
-<div class="card"><h3>👑 الملك @amad 👑 VIP</h3><p id="kingFollowers">المتابعين: ...</p><button id="followKingBtn" onclick="followKing()">+ متابعة الملك 👑</button><button onclick="chatKing()">💬 راسل الملك</button><button onclick="loadMyFollowers()">👥 من يتابعني</button><div id="myFollowersBox"></div></div>
-<div class="card"><h3>📸 ستوريات - حقيقية - صورة / فيديو + كلام فوقها - ضغط ذكي</h3><div id="storyBarReal" style="display:flex;gap:10px;overflow-x:auto"></div><input id="storyCaption" placeholder="اكتب كلام فوق الصورة..."><label style="background:#eee;padding:10px;border-radius:15px;display:inline-block;cursor:pointer">📷 صورة من الاستوديو <input type="file" id="storyImage" accept="image/*" style="display:none" onchange="postStory('image')"></label><label style="background:#eee;padding:10px;border-radius:15px;display:inline-block;cursor:pointer">🎥 فيديو من الاستوديو - يضغط تلقائيا <input type="file" id="storyVideo" accept="video/*" style="display:none" onchange="postStory('video')"></label><p id="storyCompressStatus"></p></div>
-<div class="card"><h3>🎬 أقسامنا - افلام حقيقية فقط - لو مو موجود بنقول مو موجود</h3><button onclick="showSection('movies')">🎬 أفلام</button><button onclick="showSection('series')">📺 مسلسلات</button><button onclick="showSection('anime')">🍥 أنميات</button><button onclick="showSection('games')">🎮 ألعاب</button><button onclick="loadReels()">🎞️ ريلزات - ملايين الشورتات + شعارنا</button></div>
-<div id="yearsBar" class="card" style="display:none"><h3 id="yearsTitle">اختر العام</h3><div id="yearsBtns"></div><p style="font-size:12px;color:#888">الصدق: الافلام الجديدة 2026 عليها حقوق، الموجود مجانا اغلبها 2023 و 2024 و اقدم - من Archive.org</p></div>
-<div id="gamesBar" class="card" style="display:none"><h3>اختر قسم الألعاب - كل العاب العالم المجانية</h3><div><button onclick="loadGamesCat('سيارات')">🚗 سيارات</button><button onclick="loadGamesCat('كرة قدم')">⚽ كرة قدم</button><button onclick="loadGamesCat('حرب')">🔫 حرب</button><button onclick="loadGamesCat('ذكاء')">🧠 ذكاء</button><button onclick="loadGamesCat('بنات')">👗 بنات</button><button onclick="loadGamesCat('اكشن')">💥 اكشن</button></div><p style="font-size:12px">الألعاب من Steam - itch.io - CrazyGames - Poki - تشتغل من داخل موقعنا</p></div>
-<div id="player" class="card playerBox" style="display:none"><h3 id="playerTitle">Amad World Player</h3><iframe id="playerFrame" src="" allowfullscreen></iframe><p id="playerDesc"></p><p>⭐ <span id="playerRating"></span> | ▶️ مشغل Amad World</p><button onclick="saveCurrent()">💾 حفظ في المحفوظات</button><button class="red" onclick="closePlayer()">❌ إغلاق</button></div>
-<div id="reelsSwipe"></div><div id="feed"></div>
-<div class="card"><h3>💬 الدردشة - مثل انستغرام + واتساب - ملاحظات فوق + قائمة دردشات + محادثة + تفاعل + حظر</h3>
-<div style="padding:12px;border-bottom:1px solid #eee"><div style="display:flex;justify-content:space-between"><b>📝 ملاحظات أصحابك - في الدردشة فقط - تختفي بعد 24 ساعة</b><button onclick="openNotesModal()">📝 ملاحظتي</button></div><div id="notesBar" style="display:flex;gap:12px;overflow-x:auto;padding:8px 0"></div></div>
-<div id="chatListInstagram" style="max-height:250px;overflow-y:auto"></div>
-<select id="chatUser"></select><button onclick="loadChat()">فتح المحادثة</button><button class="green" onclick="followSelected()">+ متابعة</button><button class="purple" onclick="chatWithSelected()">💬 مراسلة</button>
-<div id="replyPreview" style="display:none;background:#fff3cd;padding:8px;border-radius:10px;margin:5px">↩️ رديت على: <b id="replyText"></b> <button onclick="cancelReply()">❌ الغاء الرد</button></div>
-<div id="chatBox" class="chatbox">اختار شخص</div><input id="chatText" placeholder="اكتب رسالتك..."><button onclick="sendMsg()">إرسال ➤</button><br><label style="background:#eee;padding:8px;border-radius:15px;display:inline-block;margin:5px;cursor:pointer">📷 صورة <input type="file" id="chatImage" accept="image/*" style="display:none" onchange="sendMedia('image')"></label><label style="background:#eee;padding:8px;border-radius:15px;display:inline-block;margin:5px;cursor:pointer">🎥 فيديو <input type="file" id="chatVideo" accept="video/*" style="display:none" onchange="sendMedia('video')"></label><label style="background:#eee;padding:8px;border-radius:15px;display:inline-block;margin:5px;cursor:pointer">📁 ملف <input type="file" id="chatFile" style="display:none" onchange="sendMedia('file')"></label><br><button class="red" onclick="blockUser()">🚫 حظر</button><button class="orange" onclick="unblockUser()">✅ فك حظر</button><button class="orange" onclick="reportUser()">⚠️ إبلاغ</button><br><button class="purple" onclick="startCall('audio')">📞 اتصال صوتي</button><button class="purple" onclick="startCall('video')">📹 اتصال فيديو</button></div>
-<div id="callBox" class="card" style="display:none;background:#000;color:#fff;text-align:center"><h3>📞 مكالمة</h3><video id="localVideo" autoplay muted playsinline style="width:45%"></video><p id="callStatus"></p><button class="red" onclick="endCall()">❌ انهاء</button></div>
-<div id="notesModal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.6);z-index:999;justify-content:center;align-items:center"><div style="background:#fff;padding:20px;border-radius:20px;width:90%;max-width:350px;text-align:center"><h3>📝 ملاحظتي</h3><input id="noteInput" placeholder="اكتب ملاحظتك..." maxlength="60"><br><button class="green" onclick="saveNote()">✅ نشر</button><button onclick="closeNotesModal()">❌ إلغاء</button></div></div>
-<div class="card" style="border:3px solid red"><h3>🔐 حماية لوحة الملك - حتى لو دخل بايميل الملك وكلمة سره، ما يدخل الا بموافقتك</h3><p>الكود السري في Render -> Environment Variables -> ADMIN_CODE - بس انت تعرفه - ما حد يشوفه</p><button onclick="requestAccess()">📩 طلب دخول للوحة الملك</button><input id="approveCode" placeholder="كود الموافقة - بس الملك يعرفه"><button class="green" onclick="approveAccess()">✅ هذا انا - ادخل</button><p id="approveMsg"></p></div>
-<div class="card" style="border:3px solid gold"><h3>👑 لوحة تحكم الملك - V25 - كاملة</h3><p id="adminStats" style="background:#f9f9f9;padding:10px;border-radius:10px">جاري تحميل الاحصائيات... - الملك فقط - لازم موافقة الملك</p><button class="orange" onclick="loadAdminStats()">🔄 تحديث لوحة التحكم</button><button class="orange" onclick="loadDiag()">🔍 فحص الخلل - وين الخلل بالضبط؟</button><button class="green" onclick="cleanupImages()">🧹 تنظيف - الصور 3 ايام والفيديوهات يوم واحد</button><br><br><button class="red" style="padding:15px 25px;font-size:18px" onclick="toggleMaintenance()">🚨 زر الطوارئ - وقف الموقع / تشغيل الموقع</button><p id="maintStatus">الموقع: شغال ✅</p><p id="diagBox">الخوارزميات: جاهزة - اضغط فحص الخلل</p><hr><h4>👑 اعطاء VIP وتوثيق - الموثق لو سب 3 مرات ما ينحظر نهائي</h4><div id="adminBadgeUsers"></div><hr><h4>👥 كل المستخدمين</h4><div id="adminUsers"></div><hr><h4>📝 كل المنشورات</h4><div id="adminPosts"></div><hr><h4>🚫 المحظورين</h4><div id="adminBanned"></div><hr><h4>📋 من دخل - من خرج</h4><div id="adminActivity"></div><hr><input id="newTitle" placeholder="عنوان"><input id="newUrl" placeholder="رابط الفيديو"><button onclick="kingAdd()">+ نشر Shorts</button><br><button class="orange" onclick="loadReports()">📋 البلاغات</button><div id="reportsBox"></div></div>
-<script>
-let currentChat=1, localStream=null, myId=null, currentItem=null, profileTab='posts', profileUserId=null, replyToId=null, reelsPage=1, reelsLoading=false;
-async function loadMe(){let r=await fetch('/api/me'); if(r.ok){let j=await r.json(); if(j.logged){myId=j.id; profileUserId=j.id; document.getElementById('myPoints').innerText=j.points; document.getElementById('myViews').innerText=j.views;}} loadFeed(); loadUsers(); loadStoriesReal(); loadNotes(); loadChatListInstagram(); loadKingFollowers();}
-async function doSearch(){let q=document.getElementById('searchInput').value; if(!q) return; document.getElementById('searchResults').innerHTML='جاري البحث...'; let r=await fetch('/api/search?q='+encodeURIComponent(q)); let j=await r.json(); if(!j.results.length){document.getElementById('searchResults').innerHTML='❌ مو موجود - لا نكذب عليك'; return;} let h=''; j.results.forEach(x=>{h+=`<div class="item"><b>${x.type} - ${x.title}</b><p>${x.desc}</p>${x.url?`<button onclick="playMovie('${x.url}','${x.title}')">▶️ تشغيل من مشغلنا</button>`:''} ${x.can_download?`<button class="green" onclick="downloadMovie('${x.download_url}','${x.title}')">⬇️ تحميل</button>`:''}</div>`}); document.getElementById('searchResults').innerHTML=h;}
-async function searchUsers(){let q=document.getElementById('searchInput').value; if(!q) return; let r=await fetch('/api/search-users?q='+encodeURIComponent(q)); let j=await r.json(); let h=''; j.forEach(u=>{let av = u.avatar && u.avatar.startsWith('data:') ? `<img src="${u.avatar}" style="width:40px;height:40px;border-radius:50%;object-fit:cover">` : u.avatar; h+=`<div class="item">${av} <b>@${u.username} ${u.is_king?'👑':''}</b><p>${u.bio||''}</p><button onclick="openOtherProfile(${u.id})">فتح ملفه</button><button onclick="followUser(${u.id})">+ متابعة</button></div>`}); document.getElementById('searchUsersResults').innerHTML=h||'❌ ما لقينا شخص بهذا الاسم';}
-async function followUser(id){let r=await fetch('/api/profile/'+id+'/follow-and-chat',{method:'POST'}); if(r.ok) alert('تابعت ✅'); else alert('سجل دخول');}
-async function searchMovieReal(){let q=document.getElementById('searchInput').value; if(!q) return; document.getElementById('searchResults').innerHTML='جاري البحث في كل المواقع المجانية...'; let r=await fetch('/api/search-movie?q='+encodeURIComponent(q)); let j=await r.json(); if(!j.found){document.getElementById('searchResults').innerHTML=j.msg; return;} let h=`<p>${j.msg}</p>`; j.results.forEach(x=>{h+=`<div class="item"><b>${x.title}</b><p>${x.desc}</p><p>${x.server}</p><button onclick="playMovie('${x.url}','${x.title}')">▶️ شاهد من مشغل Amad World</button> ${x.can_download?`<button class="green" onclick="downloadMovie('${x.download_url}','${x.title}')">⬇️ تحميل</button>`:`<p style="font-size:12px;color:#888">للمشاهدة فقط - ما يدعم تحميل</p>`}</div>`}); document.getElementById('searchResults').innerHTML=h;}
-function voiceSearch(){if(!('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)){alert('استخدم Chrome'); return;} let Rec = window.SpeechRecognition || window.webkitSpeechRecognition; let rec=new Rec(); rec.lang='ar-SA'; rec.onresult=function(e){document.getElementById('searchInput').value=e.results[0][0].transcript; doSearch();}; rec.start(); alert('🎤 تكلم الآن...');}
-async function compressVideoSmart(file){return new Promise((resolve)=>{let video=document.createElement('video'); video.muted=true; video.playsInline=true; let url=URL.createObjectURL(file); video.src=url; video.onloadedmetadata=async ()=>{if(file.size < 5*1024*1024){ let r=new FileReader(); r.onload=()=>resolve(r.result); r.readAsDataURL(file); return; } let stream=video.captureStream ? video.captureStream() : video.mozCaptureStream(); if(!stream || !window.MediaRecorder){ let r=new FileReader(); r.onload=()=>resolve(r.result); r.readAsDataURL(file); return; } let chunks=[]; let bitrate = video.videoWidth>=1080 ? 2500000 : video.videoWidth>=720 ? 1500000 : 800000; let recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp9',videoBitsPerSecond:bitrate}); recorder.ondataavailable=e=>{if(e.data.size) chunks.push(e.data);}; recorder.onstop=()=>{let blob=new Blob(chunks,{type:'video/webm'}); let reader=new FileReader(); reader.onload=()=>resolve(reader.result); reader.readAsDataURL(blob);}; video.play(); recorder.start(); video.onended=()=>{recorder.stop();}; setTimeout(()=>{if(recorder.state=='recording') recorder.stop(); video.pause();}, 60000);};});}
-async function uploadAvatar(){let file=document.getElementById('avatarFile').files[0]; if(!file) return; let img=new Image(); let reader=new FileReader(); reader.onload=function(e){img.onload=async function(){let canvas=document.createElement('canvas'); let max=200; let w=img.width, h=img.height; if(w>h){if(w>max){h=h*max/w; w=max;}} else {if(h>max){w=w*max/h; h=max;}} canvas.width=w; canvas.height=h; canvas.getContext('2d').drawImage(img,0,0,w,h); let compressed=canvas.toDataURL('image/jpeg',0.8); document.getElementById('myAvatarPreview').src=compressed; document.getElementById('myAvatarPreview').style.display='block'; let r=await fetch('/api/profile/avatar-upload',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({avatar_url:compressed})}); if(r.ok) alert('تم تغيير صورة البروفايل من الاستوديو ✅'); else alert('الصورة كبيرة');}; img.src=e.target.result;}; reader.readAsDataURL(file);}
-async function uploadShort(){let file=document.getElementById('shortFile').files[0]; if(!file) return; document.getElementById('shortCompressStatus').innerText='⏳ جاري ضغط الفيديو بخوارزمية ذكية...'; let compressedUrl=await compressVideoSmart(file); let title=document.getElementById('shortTitle').value||'شورت جديد'; let r=await fetch('/api/post-short-upload',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:title,video_url:compressedUrl})}); if(r.ok){document.getElementById('shortCompressStatus').innerText='✅ تم نشر الشورت من الاستوديو'; alert('تم نشر الشورت ✅');} else alert('سجل دخول');}
-async function openProfile(){let box=document.getElementById('profileBox'); box.style.display = box.style.display=='none' ? 'block' : 'none'; if(box.style.display=='block'){loadProfile();}}
-async function loadProfile(){let r=await fetch('/api/profile/'+profileUserId); if(!r.ok){alert('سجل دخول'); return;} let j=await r.json(); document.getElementById('profileAvatar').innerText=j.avatar && j.avatar.startsWith('data:') ? '' : (j.avatar||'👑'); if(j.avatar && j.avatar.startsWith('data:')){document.getElementById('myAvatarPreview').src=j.avatar; document.getElementById('myAvatarPreview').style.display='block';} document.getElementById('profileUsername').innerText='@'+j.username+(j.is_king?' 👑':''); document.getElementById('profileBio').innerText=j.bio||'ما فيه بايو'; let isMe = profileUserId==myId; document.getElementById('profileFollowBtn').style.display = isMe ? 'none' : 'inline-block'; document.getElementById('profileChatBtn').style.display='none'; if(!isMe){let fr=await fetch('/api/followers/'+profileUserId); let fj=await fr.json(); if(fj.is_following){document.getElementById('profileFollowBtn').innerText='✅ تتابع'; document.getElementById('profileChatBtn').style.display='inline-block';} else {document.getElementById('profileFollowBtn').innerText='+ متابعة';}} document.getElementById('profileStats').innerText=`المتابعين: ${j.followers} | يتابع: ${j.following} | المنشورات: ${j.posts_count}`; document.getElementById('editBio').value=j.bio||''; let rr=await fetch('/api/check-rewards'); if(rr.ok){let jj=await rr.json(); document.getElementById('profileStats').innerText+=` | ⭐ نقاط: ${jj.points} | 👀 مشاهدات: ${jj.views} | ${jj.is_vip?'👑 VIP':''} ${jj.is_verified?'✅ موثق':''}`;} showProfileTab(profileTab);}
-async function followProfileUser(){let r=await fetch('/api/profile/'+profileUserId+'/follow-and-chat',{method:'POST'}); let j=await r.json(); if(r.ok){document.getElementById('profileFollowBtn').innerText='✅ تتابع'; document.getElementById('profileChatBtn').style.display='inline-block'; alert('تابعت ✅ - ذلحين تقدر تراسله 💬');} else alert('سجل دخول');}
-function chatFromProfile(){document.getElementById('chatUser').value=profileUserId; loadChat(); document.getElementById('chatBox').scrollIntoView({behavior:'smooth'});}
-async function showProfileTab(tab){profileTab=tab; document.querySelectorAll('.profileTabs button').forEach(b=>b.classList.remove('active')); document.getElementById('tab'+tab.charAt(0).toUpperCase()+tab.slice(1)).classList.add('active'); let url = tab=='posts' ? '/api/profile/'+profileUserId+'/posts' : tab=='saved' ? '/api/saved' : tab=='followers' ? '/api/followers-list/'+profileUserId : '/api/follow-list/'+profileUserId; let r=await fetch(url); let j=await r.json(); let h=''; if(tab=='posts'){j.forEach(p=>{let media = p.url && p.url.startsWith('data:') ? `<video src="${p.url}" controls style="width:100%;max-height:200px;border-radius:10px"></video>` : p.url ? `<button onclick="playMovie('${p.url}','${p.title}')">▶️ شاهد</button>` : ''; h+=`<div class="item"><b>${p.type=='short'?'🎞️ شورت':'📝 مقال'} - ${p.title}</b><p>${p.content}</p><p>👀 ${p.views||0} مشاهدة | ❤️ ${p.likes_count||0} لايك</p>${media}<br><button onclick="likePost(${p.id})">❤️ لايك</button><button onclick="viewPost(${p.id})">👀 مشاهدة</button><input id="cmt${p.id}" placeholder="تعليق..."><button onclick="commentPost(${p.id})">💬 تعليق</button></div>`});} else if(tab=='saved'){j.forEach(s=>{h+=`<div class="item"><b>💾 ${s.item_title}</b><p>${s.item_type}</p><button onclick="playMovie('${s.item_url}','${s.item_title}')">فتح</button></div>`});} else {j.forEach(u=>{h+=`<div class="item" onclick="openOtherProfile(${u.id})" style="cursor:pointer">@${u.username} ${u.is_king?'👑':''} - اضغط لفتح ملفه</div>`});} document.getElementById('profileContent').innerHTML=h||'فاضي';}
-function openOtherProfile(id){profileUserId=id; loadProfile();}
-async function saveBio(){let b=document.getElementById('editBio').value; let r=await fetch('/api/profile/bio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bio:b})}); if(r.ok){alert('تم ✅'); loadProfile();} else alert('سجل دخول');}
-async function saveAvatar(){let a=document.getElementById('editAvatar').value; let r=await fetch('/api/profile/avatar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({avatar:a})}); if(r.ok){alert('تم ✅'); loadProfile();}}
-async function addPost(){let t=document.getElementById('postTitle').value; let c=document.getElementById('postContent').value; let u=document.getElementById('postUrl').value; let type=document.getElementById('postType').value; if(!t){alert('اكتب عنوان'); return;} let r=await fetch('/api/post',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,title:t,content:c,url:u})}); if(r.ok){alert('تم النشر ✅'); loadProfile();} else alert('سجل دخول');}
-async function saveCurrent(){if(!currentItem) return; let r=await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:currentItem.title,type:'فيلم',url:currentItem.url})}); if(r.ok) alert('تم الحفظ 💾'); else alert('سجل دخول');}
-async function showSection(sec){document.getElementById('reelsSwipe').style.display='none'; document.getElementById('player').style.display='none'; if(sec=='games'){document.getElementById('yearsBar').style.display='none'; document.getElementById('gamesBar').style.display='block'; loadGamesCat('سيارات'); return;} document.getElementById('gamesBar').style.display='none'; document.getElementById('yearsBar').style.display='block'; let years = sec=='movies' ? ['2026','2025','2024','2023','2022','2021','2020'] : ['2026','2025','2024','2023']; document.getElementById('yearsTitle').innerText = sec=='movies' ? '🎬 أفلام - اختر العام' : sec=='series' ? '📺 مسلسلات - اختر العام' : '🍥 أنميات - اختر العام'; let h=''; years.forEach(y=>{h+=`<button class="year" onclick="loadYear('${sec}','${y}')">📅 ${y}</button>`}); document.getElementById('yearsBtns').innerHTML=h; loadYear(sec, years[0]);}
-async function loadYear(sec, year){document.getElementById('feed').innerHTML='جاري البحث في كل المواقع المجانية...'; let r=await fetch(`/api/list-real?year=${year}`); let j=await r.json(); if(!j.found){document.getElementById('feed').innerHTML=`<div class="card">${j.msg} - الصدق: جرب 2024 أو 2023</div>`; return;} let h=`<div class="card"><h3>🎬 أفلام ${year} - ${j.results.length} نتيجة</h3><div class="grid">`; j.results.forEach((m)=>{h+=`<div class="item"><b>${m.title}</b><p>${m.desc}</p><p>${m.server}</p><button onclick="playMovie('${m.url}','${m.title}')">▶️ شاهد من مشغل Amad World</button> ${m.can_download?`<button class="green" onclick="downloadMovie('${m.download_url}','${m.title}')">⬇️ تحميل</button>`:`<p style="font-size:12px;color:#888">للمشاهدة فقط</p>`}</div>`}); h+='</div></div>'; document.getElementById('feed').innerHTML=h;}
-async function loadGamesCat(cat){document.getElementById('reelsSwipe').style.display='none'; document.getElementById('feed').innerHTML='جاري تجهيز...'; let r=await fetch(`/api/games/${encodeURIComponent(cat)}`); let j=await r.json(); let h=`<div class="card"><h3>🎮 ألعاب ${cat} - ${j.length} لعبة</h3><div class="grid">`; j.forEach((m)=>{h+=`<div class="item">${m.thumbnail?`<img src="${m.thumbnail}" style="width:100%;border-radius:10px">`:''}<b>${m.title}</b><p>⭐ ${m.rating}</p><p>${m.desc}</p><p>${m.server||''}</p><button onclick="playGame('${m.play_url}','${m.title}')">▶️ العب من داخل Amad World</button> ${m.can_download?`<button class="green" onclick="downloadGame('${m.download}','${m.title}')">⬇️ تحميل</button>`:''}</div>`}); h+='</div></div>'; document.getElementById('feed').innerHTML=h;}
-async function downloadGame(url, title){if(confirm('⬇️ تحميل '+title+'\n\nالتحميل من الموقع الأصلي الموثوق، مو من سيرفرنا.')) window.open(url,'_blank');}
-function playGame(url, title){currentItem={title:title,url:url}; document.getElementById('player').style.display='block'; document.getElementById('playerTitle').innerText='🎮 '+title+' - يشتغل من داخل Amad World'; document.getElementById('playerFrame').src=url; document.getElementById('playerDesc').innerText='اللعبة من موقع موثوق، بس تشتغل من داخل موقعنا'; document.getElementById('playerFrame').scrollIntoView({behavior:'smooth'});}
-function playMovie(url, title){currentItem={title:title,url:url}; document.getElementById('player').style.display='block'; document.getElementById('playerTitle').innerText='🎬 '+title+' - يشتغل من مشغل Amad World'; document.getElementById('playerFrame').src=url; document.getElementById('playerDesc').innerText='الفيلم من موقع مجاني موثوق، بس يشتغل من داخل موقعنا'; document.getElementById('playerFrame').scrollIntoView({behavior:'smooth'});}
-function downloadMovie(url, title){if(!url) return alert('هذا الفيلم ما يدعم تحميل - للمشاهدة فقط'); if(confirm('⬇️ تحميل '+title+'\n\nالتحميل من Archive.org الأصلي، مو من سيرفرنا.')) window.open(url,'_blank');}
-function closePlayer(){document.getElementById('player').style.display='none'; document.getElementById('playerFrame').src='';}
-async function loadReels(){let box=document.getElementById('reelsSwipe'); box.style.display='block'; box.innerHTML='جاري تحميل ريلزات لا نهائية...'; reelsPage=1; box.innerHTML=''; await loadMoreReels(); box.onscroll=async function(){if(box.scrollTop+box.clientHeight>=box.scrollHeight-500) await loadMoreReels();};}
-async function loadMoreReels(){if(reelsLoading) return; reelsLoading=true; let box=document.getElementById('reelsSwipe'); let r=await fetch('/api/shorts-infinite?page='+reelsPage); let j=await r.json(); j.shorts.forEach(p=>{let mediaHtml=p.is_youtube?`<iframe src="${p.video_url}" allowfullscreen style="width:100%;height:62vh;border-radius:12px;border:0"></iframe>`:`<video src="${p.video_url}" controls autoplay muted loop playsinline ondblclick="doubleTapLike(this, ${p.post_id||0})" style="width:100%;height:62vh;object-fit:cover;border-radius:12px;background:#000"></video>`; let av=p.avatar&&p.avatar.startsWith&&p.avatar.startsWith('data:')?`<img src="${p.avatar}" style="width:35px;height:35px;border-radius:50%;object-fit:cover">`:p.avatar; let div=document.createElement('div'); div.className='reelItem'; div.innerHTML=`<div style="position:absolute;top:10px;left:10px;background:rgba(0,0,0,0.6);color:#fff;padding:5px 10px;border-radius:15px;z-index:10">👑 Amad World</div>${mediaHtml}<div style="position:absolute;right:10px;bottom:120px;display:flex;flex-direction:column;gap:12px;z-index:10;text-align:center"><div><button onclick="likeReel(${p.post_id||0}, this)" style="background:rgba(0,0,0,0.6);border-radius:50%;width:50px;height:50px;font-size:22px">❤️</button><p style="color:#fff;font-size:12px">${p.likes}</p></div><div><button onclick="openReelComments(${p.post_id||0})" style="background:rgba(0,0,0,0.6);border-radius:50%;width:50px;height:50px;font-size:22px">💬</button></div><div><button onclick="shareReel('${p.title}')" style="background:rgba(0,0,0,0.6);border-radius:50%;width:50px;height:50px;font-size:22px">↗️</button></div><div><button onclick="saveReel('${p.title}')" style="background:rgba(0,0,0,0.6);border-radius:50%;width:50px;height:50px;font-size:22px">💾</button></div></div><div style="margin-top:8px">${av} <b>@${p.username}</b><h4>${p.title}</h4><p>❤️ ${p.likes} | 👀 ${p.views}</p><p>⬆️ اسحب - ما تخلص ⬇️</p></div><div id="reelComments${p.post_id||0}" style="display:none;background:#fff;color:#000;padding:10px;border-radius:12px;max-height:150px;overflow:auto"></div>`; box.appendChild(div);}); reelsPage++; reelsLoading=false;}
-async function likeReel(pid, btn){if(!pid) return alert('هذا شورت من يوتيوب'); await fetch('/api/post/'+pid+'/like',{method:'POST'}); btn.style.background='red'; alert('❤️ تم اللايك');}
-function doubleTapLike(video, pid){if(pid) likeReel(pid, document.createElement('button')); let h=document.createElement('div'); h.innerText='❤️'; h.style.cssText='position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:80px;z-index:20'; video.parentElement.appendChild(h); setTimeout(()=>h.remove(),600);}
-async function openReelComments(pid){if(!pid) return alert('هذا شورت من يوتيوب'); let box=document.getElementById('reelComments'+pid); box.style.display=box.style.display=='none'?'block':'none'; if(box.style.display=='block'){let r=await fetch('/api/reels/'+pid+'/comments'); let j=await r.json(); let h=''; j.forEach(c=>{h+=`<p><b>@${c.username}:</b> ${c.text}</p>`}); h+=`<input id="reelCmt${pid}" placeholder="اكتب تعليق..."><button onclick="sendReelComment(${pid})">إرسال</button>`; box.innerHTML=h||'لا تعليقات';}}
-async function sendReelComment(pid){let t=document.getElementById('reelCmt'+pid).value; if(!t) return; await fetch('/api/reels/'+pid+'/comment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})}); alert('💬 تم التعليق'); openReelComments(pid);}
-function shareReel(title){if(navigator.share) navigator.share({title:title,url:location.href}); else prompt('انسخ الرابط:',location.href);}
-async function saveReel(title){let r=await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:title,type:'ريلز',url:location.href})}); if(r.ok) alert('💾 تم الحفظ'); else alert('سجل دخول');}
-async function postStory(type){let input = type=='image' ? document.getElementById('storyImage') : document.getElementById('storyVideo'); let file=input.files[0]; if(!file) return; let caption=document.getElementById('storyCaption').value; let mediaUrl=''; if(type=='video'){document.getElementById('storyCompressStatus').innerText='⏳ جاري ضغط الفيديو بخوارزمية ذكية - بدون ما تأثر على الجودة...'; mediaUrl=await compressVideoSmart(file); document.getElementById('storyCompressStatus').innerText='✅ تم الضغط - الجودة نفسها';} else {let r=new FileReader(); mediaUrl=await new Promise(res=>{r.onload=()=>res(r.result); r.readAsDataURL(file);});} let r=await fetch('/api/story-real',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({media_url:mediaUrl,media_type:type,caption:caption})}); if(r.ok){alert('تم نشر الستوري ✅ - الفيديو مضغوط، الجودة نفسها'); loadStoriesReal();} else alert('سجل دخول');}
-async function loadStoriesReal(){let r=await fetch('/api/stories-real'); let j=await r.json(); let h=''; j.forEach(s=>{let media = s.media_type=='video' ? `<video src="${s.media_url}" controls style="width:100%;height:150px;object-fit:cover;border-radius:12px"></video>` : s.media_url ? `<img src="${s.media_url}" style="width:100%;height:150px;object-fit:cover;border-radius:12px">` : `<div style="background:#333;color:#fff;padding:30px;border-radius:12px">${s.text}</div>`; h+=`<div style="min-width:160px;background:#fff;border-radius:15px;padding:5px;text-align:center;position:relative">${media}<div style="position:absolute;bottom:20px;left:0;right:0;color:#fff;font-weight:bold;text-shadow:1px 1px 3px #000;padding:5px">${s.text}</div><p>@${s.username}</p></div>`;}); document.getElementById('storyBarReal').innerHTML=h||'لا ستوريات - انشر انت الأول';}
-async function followKing(){let r=await fetch('/api/follow/1',{method:'POST'}); let j=await r.json(); if(r.ok){alert(j.followed?'تابعت الملك 👑':'الغيت'); loadKingFollowers();} else{alert('سجل دخول')}}
-async function followSelected(){let id=document.getElementById('chatUser').value; if(!id) return; let r=await fetch('/api/profile/'+id+'/follow-and-chat',{method:'POST'}); let j=await r.json(); if(r.ok){alert('تابعت ✅ - ذلحين تقدر تراسله 💬'); loadChat();} else{alert('سجل دخول')}}
-async function loadKingFollowers(){let r=await fetch('/api/followers/1'); let j=await r.json(); document.getElementById('kingFollowers').innerText=`المتابعين: ${j.followers} | يتابع: ${j.following}`; document.getElementById('followKingBtn').innerText = j.is_following ? '✅ تتابع الملك' : '+ متابعة الملك 👑';}
-async function loadMyFollowers(){if(!myId){alert('سجل دخول'); return;} let r=await fetch('/api/follow-list/'+myId); let j=await r.json(); let h='اللي تتابعهم: '; j.forEach(u=>{h+=`@${u.username} `}); document.getElementById('myFollowersBox').innerHTML=h||'ما تتابع احد';}
-async function loadUsers(){let r=await fetch('/api/users');let j=await r.json();let s=document.getElementById('chatUser');s.innerHTML='';j.forEach(u=>{s.innerHTML+=`<option value="${u.id}">@${u.username} ${u.is_king?'👑':''}</option>`})}
-function setReply(id, text){replyToId=id; document.getElementById('replyPreview').style.display='block'; document.getElementById('replyText').innerText=(text||'').slice(0,60); document.getElementById('chatText').focus();}
-function cancelReply(){replyToId=null; document.getElementById('replyPreview').style.display='none';}
-async function sendMsg(){let t=document.getElementById('chatText').value; if(!t && !replyToId) return; let body={to:currentChat,text:t}; if(replyToId) body.reply_to=replyToId; let r=await fetch('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); let jj=await r.json(); if(r.ok){document.getElementById('chatText').value=''; cancelReply(); loadChat(); loadChatListInstagram();} else alert(jj.error||'سجل دخول');}
-async function sendMedia(type){let input = type=='image' ? document.getElementById('chatImage') : type=='video' ? document.getElementById('chatVideo') : document.getElementById('chatFile'); let file=input.files[0]; if(!file) return; let mediaUrl=''; if(type=='video'){mediaUrl=await compressVideoSmart(file);} else {let reader=new FileReader(); mediaUrl=await new Promise(res=>{reader.onload=()=>res(reader.result); reader.readAsDataURL(file);});} let r=await fetch('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:currentChat,text:type=='image'?'📷 صورة':type=='video'?'🎥 فيديو':'📁 ملف: '+file.name,media_url:mediaUrl,media_type:type,media_name:file.name})}); if(r.ok) loadChat(); else alert('سجل دخول');}
-async function loadChat(){let id=document.getElementById('chatUser').value; currentChat=id; let r=await fetch('/api/chat/'+id); let j=await r.json(); if(j.blocked){document.getElementById('chatBox').innerHTML='🚫 محظور'; return;} let h=''; j.forEach(m=>{let mediaHtml=''; if(m.media_url){if(m.media_type=='image') mediaHtml=`<br><img src="${m.media_url}" style="width:100%;max-width:200px;border-radius:10px">`; else if(m.media_type=='video') mediaHtml=`<br><video src="${m.media_url}" controls style="width:100%;max-width:200px;border-radius:10px"></video>`; else if(m.media_type=='deleted') mediaHtml=`<br><p>📷 انحذف - الصور بعد 3 ايام والفيديوهات بعد يوم واحد</p>`; else mediaHtml=`<br><a href="${m.media_url}" download="${m.media_name}">📁 تحميل ${m.media_name}</a>`;} let replyHtml = m.reply_to_text ? `<div style="background:#eee;padding:5px;border-radius:8px;font-size:12px;border-right:3px solid #00aaff">↩️ رديت على: ${m.reply_to_text.slice(0,60)}</div>` : ''; let reactHtml=''; if(m.reactions) m.reactions.forEach(x=>{reactHtml+=`<span style="background:#fff;padding:2px 6px;border-radius:15px;margin:2px">${x.emoji} ${x.count}</span>`}); h+=`<div class="msg ${m.mine?'mine':''}">${replyHtml}${m.text}${mediaHtml}<br><div style="font-size:11px;margin-top:5px"><button onclick="setReply(${m.id},'${(m.text||'').replace(/'/g,"")}')">↩️ رد</button> <button onclick="reactMsg(${m.id},'❤️')">❤️</button><button onclick="reactMsg(${m.id},'😂')">😂</button><button onclick="reactMsg(${m.id},'🔥')">🔥</button><button onclick="reactMsg(${m.id},'👍')">👍</button><button onclick="reactMsg(${m.id},'😮')">😮</button><button onclick="reactMsg(${m.id},'😢')">😢</button></div><div>${reactHtml}</div></div>`;}); document.getElementById('chatBox').innerHTML=h||'لا رسائل - ابدأ انت'; document.getElementById('chatBox').scrollTop=document.getElementById('chatBox').scrollHeight;}
-async function reactMsg(id, emoji){await fetch('/api/message/react',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message_id:id,emoji:emoji})}); loadChat();}
-function chatKing(){document.getElementById('chatUser').value=1;loadChat();}
-function chatWithSelected(){loadChat();}
-async function blockUser(){await fetch('/api/block/'+currentChat,{method:'POST'});alert('تم الحظر 🚫');loadChat();}
-async function unblockUser(){await fetch('/api/unblock/'+currentChat,{method:'POST'});alert('تم فك الحظر ✅');loadChat();}
-async function reportUser(){let reason=prompt('ليش تبلغ؟');if(!reason) return;await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reported_id:currentChat,reason:reason})});alert('تم البلاغ');}
-async function loadReports(){let r=await fetch('/api/admin/reports');let j=await r.json();let h='';j.forEach(x=>{h+=`<div>${x.reason}</div>`});document.getElementById('reportsBox').innerHTML=h||'لا بلاغات';}
-async function kingAdd(){let t=document.getElementById('newTitle').value;let u=document.getElementById('newUrl').value;let r=await fetch('/api/admin/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:t,url:u})});if(r.ok){alert('تم النشر');loadReels()}else{alert('الملك فقط')}}
-async function startCall(type){document.getElementById('callBox').style.display='block';try{localStream=await navigator.mediaDevices.getUserMedia({video:type=='video',audio:true});document.getElementById('localVideo').srcObject=localStream;document.getElementById('callStatus').innerText='✅ انت في المكالمة - الصدق: الكاميرا حقك بس';await fetch('/api/call-start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:currentChat,type:type})});}catch(e){document.getElementById('callStatus').innerText='❌ اسمح للكاميرا';}}
-function endCall(){if(localStream) localStream.getTracks().forEach(t=>t.stop());document.getElementById('callBox').style.display='none';}
-async function loadTopCreator(){let r=await fetch('/api/top-creator'); let j=await r.json(); if(j.length) document.getElementById('topCreatorBar').innerHTML=`🔥 صانع المحتوى الأول اليوم: @${j[0].username} ${j[0].is_verified?'✅':''} ${j[0].is_vip?'👑 VIP':''} - ${j[0].posts_count} منشور - ${j[0].likes} لايك - ${j[0].comments_count} تعليق - ${j[0].views} مشاهدة`;}
-async function loadChallenges(){let r=await fetch('/api/challenges'); let j=await r.json(); document.getElementById('challengesBox').innerHTML=`🏆 <b>من يتفاعل اكثر مع الفيديوهات:</b> ${j.top_video.map((x,i)=>`${i+1}. @${x.username} - ${x.n} تفاعل`).join(' | ')||'ما فيه'}<br>🏆 <b>من يتفاعل اكثر مع المقالات:</b> ${j.top_article.map((x,i)=>`${i+1}. @${x.username} - ${x.n} تفاعل`).join(' | ')||'ما فيه'}<br>🏆 <b>اكثر نقاط:</b> ${j.top_points.map((x,i)=>`${i+1}. @${x.username} - ${x.points} نقطة`).join(' | ')||'ما فيه'}`;}
-async function claimDaily(){let r=await fetch('/api/daily-gift',{method:'POST'}); let j=await r.json```javascript
-(); alert(j.msg||j.error); checkRewards();}
-async function checkRewards(){let r=await fetch('/api/check-rewards'); if(!r.ok) return; let j=await r.json(); document.getElementById('myPoints').innerText=j.points; document.getElementById('myViews').innerText=j.views; document.getElementById('needPoints').innerText=`باقي لك ${j.need_points} نقطة أو ${j.need_views} مشاهدة`; if(j.unlocked.length) document.getElementById('rewardMsg').innerText=`🎉 مبروك! حصلت على ${j.unlocked.join(' + ')} مجاناً!`;}
-async function likePost(id){await fetch('/api/post/'+id+'/like',{method:'POST'}); alert('❤️ تم اللايك'); loadProfile();}
-async function viewPost(id){await fetch('/api/post/'+id+'/view',{method:'POST'}); alert('👀 تمت المشاهدة'); loadProfile();}
-async function commentPost(id){let t=document.getElementById('cmt'+id).value; if(!t) return; await fetch('/api/post/'+id+'/comment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})}); alert('💬 تم التعليق'); loadProfile();}
-async function requestAccess(){let r=await fetch('/api/admin/request-access',{method:'POST'}); let j=await r.json(); alert(j.msg);}
-async function approveAccess(){let code=document.getElementById('approveCode').value; let r=await fetch('/api/admin/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code})}); let j=await r.json(); document.getElementById('approveMsg').innerText=j.msg||j.error; if(r.ok) loadAdminStats();}
-async function loadBadgeAdmin(){let r=await fetch('/api/users'); let j=await r.json(); let h=''; j.forEach(u=>{h+=`<div class="item"><b>@${u.username}</b><button class="green" onclick="giveBadge(${u.id},'vip')">👑 اعطاء VIP</button><button onclick="giveBadge(${u.id},'verified')">✅ اعطاء توثيق</button><button class="orange" onclick="warnUser(${u.id})">⚠️ تحذير - سب (1/3)</button><button class="red" onclick="giveBadge(${u.id},'remove_vip')">❌ سحب VIP</button></div>`}); document.getElementById('adminBadgeUsers').innerHTML=h;}
-async function giveBadge(id,badge){let r=await fetch('/api/admin/give-badge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:id,badge:badge})}); let j=await r.json(); alert(j.msg||j.error);}
-async function warnUser(id){let reason=prompt('ليش تحذره؟ مثلا سب'); if(!reason) reason='سب'; let r=await fetch('/api/admin/warn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:id,reason:reason})}); let j=await r.json(); alert(j.msg||j.error);}
-async function loadAdminStats(){let r=await fetch('/api/admin/stats'); let j=await r.json(); if(j.error){document.getElementById('adminStats').innerText=j.error+' - لازم موافقة الملك فوق'; return;} document.getElementById('adminStats').innerHTML=`👥 كل المستخدمين: ${j.total_users} | 🆕 جدد اليوم: ${j.new_users_today} | 📝 منشورات اليوم: ${j.posts_today} | 💬 رسائل اليوم: ${j.messages_today} | 📸 ستوري اليوم: ${j.stories_today} | 📝 كل المنشورات: ${j.total_posts} | ⚠️ الخلل: ${j.last_error}`; let uh=''; j.users.forEach(u=>{uh+=`<div class="item"><b>@${u.username} ${u.is_king?'👑':''}</b><p>${u.bio||''}</p><button onclick="banUser(${u.id},1)">🚫 حظر يوم</button><button onclick="banUser(${u.id},2)">🚫 حظر يومين</button><button onclick="banUser(${u.id},3)">🚫 حظر 3 أيام</button><button class="red" onclick="banUser(${u.id},0)">🚫 حظر نهائي</button><button class="red" onclick="deleteUser(${u.id})">🗑️ حذف نهائي</button></div>`}); document.getElementById('adminUsers').innerHTML=uh; let ph=''; j.posts.forEach(p=>{ph+=`<div class="item"><b>${p.title} - @${p.username}</b><p>${p.content}</p><button class="red" onclick="deletePost(${p.id})">🗑️ حذف المنشور</button></div>`}); document.getElementById('adminPosts').innerHTML=ph||'ما فيه منشورات'; let bh=''; j.banned.forEach(b=>{bh+=`<div class="item"><b>@${b.username} - ${b.permanent?'نهائي':'حتى '+new Date(b.until*1000).toLocaleString()}</b><p>${b.reason}</p><button class="green" onclick="unbanUser(${b.user_id})">✅ فك حظر</button></div>`}); document.getElementById('adminBanned').innerHTML=bh||'ما فيه محظورين'; let ah=''; j.activity.forEach(a=>{ah+=`<div>🕐 ${new Date(a.created_at*1000).toLocaleString()} - @${a.username} - ${a.action}</div>`}); document.getElementById('adminActivity').innerHTML=ah||'ما فيه نشاط';}
-async function banUser(id,days){let reason=prompt('ليش تحظره؟'); if(!reason) reason='مخالفة'; let r=await fetch('/api/admin/ban',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:id,days:days,reason:reason})}); let j=await r.json(); alert(j.msg||j.error); loadAdminStats();}
-async function unbanUser(id){await fetch('/api/admin/unban/'+id,{method:'POST'}); alert('تم فك الحظر ✅'); loadAdminStats();}
-async function deleteUser(id){if(!confirm('متأكد تحذف هذا الشخص نهائياً؟')) return; let r=await fetch('/api/admin/delete-user/'+id,{method:'POST'}); let j=await r.json(); alert(j.msg||j.error); loadAdminStats();}
-async function deletePost(id){if(!confirm('تحذف هذا المنشور؟')) return; await fetch('/api/admin/delete-post/'+id,{method:'POST'}); alert('تم حذف المنشور ✅'); loadAdminStats();}
-async function loadDiag(){let r=await fetch('/api/admin/diag-v17'); let j=await r.json(); if(j.error){document.getElementById('diagBox').innerText=j.error; return;} document.getElementById('diagBox').innerText=(j.msg||'')+' | قاعدة البيانات: '+(j.db_size||'')+' | الاخطاء: '+(j.errors||[]).join(' | ');}
-async function cleanupImages(){let r=await fetch('/api/admin/cleanup',{method:'POST'}); let j=await r.json(); alert(j.msg||j.error);}
-async function toggleMaintenance(){let r=await fetch('/api/admin/maintenance',{method:'POST'}); let j=await r.json(); if(j.error){alert(j.error); return;} document.getElementById('maintStatus').innerText = j.maintenance ? 'الموقع: قيد الصيانة 🚨' : 'الموقع: شغال ✅'; document.getElementById('maintenanceBanner').style.display = j.maintenance ? 'block' : 'none'; alert(j.maintenance?'تم ايقاف الموقع':'تم تشغيل الموقع ✅');}
-async function checkMaint(){let r=await fetch('/api/maintenance'); let j=await r.json(); document.getElementById('maintenanceBanner').style.display = j.maintenance ? 'block' : 'none'; document.getElementById('maintStatus').innerText = j.maintenance ? 'الموقع: قيد الصيانة 🚨' : 'الموقع: شغال ✅';}
-async function loadNotes(){let r=await fetch('/api/notes'); let j=await r.json(); let h=`<div onclick="openNotesModal()" style="min-width:70px;text-align:center;cursor:pointer"><div style="width:60px;height:60px;border-radius:50%;background:#f0f0f0;display:flex;align-items:center;justify-content:center;font-size:24px;margin:auto;border:2px dashed #ccc">+</div><p style="font-size:11px">ملاحظتي</p></div>`; j.forEach(n=>{let av=n.avatar&&n.avatar.startsWith('data:')?`<img src="${n.avatar}" style="width:60px;height:60px;border-radius:50%;object-fit:cover">`:`<div style="width:60px;height:60px;border-radius:50%;background:#eee;display:flex;align-items:center;justify-content:center;font-size:28px;margin:auto">${n.avatar||'👤'}</div>`; h+=`<div onclick="likeNote(${n.id})" style="min-width:80px;text-align:center;cursor:pointer">${av}<p style="font-size:11px">@${n.username}</p><div style="background:#f0f0f0;padding:6px;border-radius:15px;font-size:11px">${n.text}</div></div>`}); document.getElementById('notesBar').innerHTML=h;}
-function openNotesModal(){document.getElementById('notesModal').style.display='flex';} function closeNotesModal(){document.getElementById('notesModal').style.display='none';}
-async function saveNote(){let t=document.getElementById('noteInput').value; if(!t) return alert('اكتب ملاحظة'); let r=await fetch('/api/notes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})}); if(r.ok){alert('تم نشر الملاحظة ✅'); closeNotesModal(); loadNotes();} else alert('سجل دخول');}
-async function likeNote(id){let r=await fetch('/api/notes/'+id+'/like',{method:'POST'}); if(r.ok) alert('❤️ تم التفاعل');}
-async function loadChatListInstagram(){let r=await fetch('/api/chat-list'); let j=await r.json(); let h=''; j.forEach(u=>{let av=u.avatar&&u.avatar.startsWith('data:')?`<img src="${u.avatar}" style="width:50px;height:50px;border-radius:50%;object-fit:cover">`:`<div style="width:50px;height:50px;border-radius:50%;background:#eee;display:flex;align-items:center;justify-content:center;font-size:26px">${u.avatar||'👤'}</div>`; let dot=u.unread_count>0?`<span style="background:#00aaff;color:#fff;font-size:10px;padding:2px 6px;border-radius:10px">${u.unread_count}</span>`:''; h+=`<div onclick="openChatUser(${u.id})" style="display:flex;gap:12px;padding:12px;border-bottom:1px solid #f0f0f0;cursor:pointer">${av}<div style="flex:1"><b>@${u.username} ${u.is_king?'👑':''}</b><p style="font-size:13px;color:#666">${u.last_msg}</p></div><div><p style="font-size:11px;color:#888">${u.time_text}</p>${dot}</div></div>`}); document.getElementById('chatListInstagram').innerHTML=h||'ما فيه دردشات';}
-function openChatUser(id){document.getElementById('chatUser').value=id; currentChat=id; loadChat();}
-async function loadFeed(){let r=await fetch('/api/feed'); let j=await r.json(); document.getElementById('feed').innerHTML=j.map(p=>`<div class="card"><b>@${p.username}</b><h4>${p.title}</h4><p>${p.content||''}</p>${p.url&&p.url.startsWith('data:')?`<video src="${p.url}" controls style="width:100%"></video>`:''}<p>❤️ ${p.likes_count} | 👀 ${p.views}</p><button onclick="likePost(${p.id})">❤️ لايك</button><button onclick="viewPost(${p.id})">👀 مشاهدة</button></div>`).join('');}
-setInterval(()=>{ if(document.getElementById('chatBox') && currentChat) loadChat(); }, 3000);
-setInterval(checkMaint, 5000); setInterval(loadTopCreator, 30000); setInterval(loadNotes,30000); setInterval(loadChatListInstagram,10000);
-loadMe();loadUsers();loadStoriesReal();loadKingFollowers();showSection('movies');checkMaint();loadTopCreator();loadChallenges();checkRewards();loadBadgeAdmin();
-</script></body></html>
 """
-LOGIN = """<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Amad World</title><style>body{font-family:sans-serif;background:#bfe8ff;padding:20px;text-align:center}.box{background:#fff;padding:20px;border-radius:20px;max-width:380px;margin:auto}input{padding:12px;width:90%;margin:8px;border-radius:12px}button{background:#00aaff;color:#fff;border:0;padding:12px 20px;border-radius:20px;width:95%;margin:5px}</style></head><body><div class="box"><h1>👑 Amad World</h1><input id="user" placeholder="@ اليوزر"><input id="pass" type="password" placeholder="كلمة السر"><button onclick="login()">دخول</button><hr><input id="newuser" placeholder="يوزر جديد 5 حروف"><input id="newpass" type="password" placeholder="كلمة سر"><button onclick="register()">حساب جديد</button><button onclick="window.location.href='/'">دخول كضيف</button></div><script>async function login(){let u=document.getElementById('user').value;let p=document.getElementById('pass').value;let r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p})});if(r.ok)window.location.href='/';else alert('غلط')}async function register(){let u=document.getElementById('newuser').value.toLowerCase();let p=document.getElementById('newpass').value;let r=await fetch('/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p})});if(r.ok)window.location.href='/';else alert('موجود')}</script></body></html>"""
-@app.route("/")
+====================================================================
+ AMAD WORLD — app.py  (النسخة 1.0.0)
+ منصة اجتماعية + ترفيه + ألعاب + نظام نقاط واشتراكات
+ FastAPI + Supabase (PostgreSQL + Auth + Storage)
+ ملف واحد فقط — يشتغل على Render مباشرة
+====================================================================
+
+ التشغيل المحلي:
+   pip install -r requirements.txt
+   uvicorn app:app --reload --port 8000
+
+ متغيرات البيئة المطلوبة (Render > Environment):
+   SUPABASE_URL              https://xxxxx.supabase.co
+   SUPABASE_ANON_KEY         المفتاح العام (anon)
+   SUPABASE_SERVICE_KEY      مفتاح الخدمة (service_role) — سري، لا يُرفع على GitHub
+   OWNER_USER_ID             (اختياري) uuid حسابك @AMW
+   ALLOWED_ORIGINS           (اختياري) روابط الواجهة مفصولة بفاصلة
+
+ ملاحظة أمنية:
+   - كل عمليات المستخدم تمر عبر جلسة المستخدم نفسه (JWT) => سياسات RLS تتحكم فيها.
+   - مفتاح الخدمة يُستخدم فقط للعمليات الموثوقة (النقاط، الاشتراكات، الدفع، الإدارة).
+====================================================================
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import uuid
+import time
+import logging
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+from supabase import Client, create_client
+
+# ====================================================================
+# 1) الإعدادات
+# ====================================================================
+
+SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").rstrip("/")
+SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY") or ""
+SUPABASE_SERVICE_KEY = (
+    os.getenv("SUPABASE_SERVICE_KEY")
+    or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    or ""
+)
+
+OWNER_USER_ID = (os.getenv("OWNER_USER_ID") or "").strip()
+OWNER_USERNAME = (os.getenv("OWNER_USERNAME") or "AMW").strip().lstrip("@").lower()
+PAYMENT_WEBHOOK_SECRET = os.getenv("PAYMENT_WEBHOOK_SECRET") or ""
+WEBHOOK_ALLOWED_PROVIDERS = [
+    p.strip().lower()
+    for p in (os.getenv("PAYMENT_PROVIDERS") or "stripe,paypal,manual").split(",")
+    if p.strip()
+]
+
+ALLOWED_ORIGINS = [
+    o.strip() for o in (os.getenv("ALLOWED_ORIGINS") or "*").split(",") if o.strip()
+]
+
+APP_NAME = "Amad World API"
+VERSION = "1.0.0"
+TIMEZONE = timezone.utc
+
+# أسماء جداول قابلة للتعديل من البيئة (لو اسم جدولك مختلف)
+TABLE_PROFILES = os.getenv("TABLE_PROFILES", "profiles")
+TABLE_POSTS = os.getenv("TABLE_POSTS", "posts")
+TABLE_COMMENTS = os.getenv("TABLE_COMMENTS", "comments")
+TABLE_LIKES = os.getenv("TABLE_LIKES", "likes")
+TABLE_SAVES = os.getenv("TABLE_SAVES", "saved_posts")
+TABLE_FOLLOWS = os.getenv("TABLE_FOLLOWS", "follows")
+TABLE_BLOCKS = os.getenv("TABLE_BLOCKS", "blocks")
+TABLE_MUTES = os.getenv("TABLE_MUTES", "mutes")
+TABLE_STORIES = os.getenv("TABLE_STORIES", "stories")
+TABLE_STORY_VIEWS = os.getenv("TABLE_STORY_VIEWS", "story_views")
+TABLE_CONVERSATIONS = os.getenv("TABLE_CONVERSATIONS", "conversations")
+TABLE_MEMBERS = os.getenv("TABLE_MEMBERS", "conversation_members")
+TABLE_MESSAGES = os.getenv("TABLE_MESSAGES", "messages")
+TABLE_POINTS = os.getenv("TABLE_POINTS", "points_ledger")
+TABLE_MEDIA = os.getenv("TABLE_MEDIA", "external_media")
+TABLE_GAMES = os.getenv("TABLE_GAMES", "games")
+TABLE_GAME_HISTORY = os.getenv("TABLE_GAME_HISTORY", "game_history")
+TABLE_NOTIFICATIONS = os.getenv("TABLE_NOTIFICATIONS", "notifications")
+TABLE_REPORTS = os.getenv("TABLE_REPORTS", "reports")
+TABLE_ADMINS = os.getenv("TABLE_ADMINS", "admin_users")
+
+# أعمدة قد تختلف أسماؤها بين المشاريع
+COL_POST_CONTENT = os.getenv("COL_POST_CONTENT", "content")
+COL_POST_VISIBILITY = os.getenv("COL_POST_VISIBILITY", "visibility")
+COL_POINTS = os.getenv("COL_POINTS", "points")
+COL_MESSAGE_BODY = os.getenv("COL_MESSAGE_BODY", "content")
+COL_STORY_MEDIA = os.getenv("COL_STORY_MEDIA", "media_url")
+
+MEDIA_BUCKET = os.getenv("MEDIA_BUCKET", "media")
+AVATAR_BUCKET = os.getenv("AVATAR_BUCKET", "avatars")
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "25"))
+
+# نقاط المنصة (قابلة للتعديل من البيئة)
+POINTS_DAILY_LOGIN = int(os.getenv("POINTS_DAILY_LOGIN", "500"))
+POINTS_POST = int(os.getenv("POINTS_POST", "50"))
+POINTS_STORY = int(os.getenv("POINTS_STORY", "20"))
+POINTS_DAILY_CHALLENGE = int(os.getenv("POINTS_DAILY_CHALLENGE", "100"))
+POINTS_DAILY_CAP = int(os.getenv("POINTS_DAILY_CAP", "2000"))
+
+RESERVED_USERNAMES = {
+    "admin", "administrator", "root", "support", "system", "official",
+    "amadworld", "amad", "owner", "staff", "help", "api", "null", "undefined",
+}
+USERNAME_RE = re.compile(r"^[a-zA-Z0-9_]{3,20}$")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s",
+)
+log = logging.getLogger("amadworld")
+
+# ====================================================================
+# 2) عميل Supabase
+# ====================================================================
+
+_client_cache: Dict[str, Client] = {}
+
+
+def anon_client() -> Client:
+    """عميل بالمفتاح العام — لتسجيل الدخول والتحقق فقط."""
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+        raise HTTPException(
+            503,
+            "الخادم غير مهيأ: تأكد من إضافة SUPABASE_URL و SUPABASE_ANON_KEY في متغيرات البيئة.",
+        )
+    key = "anon"
+    if key not in _client_cache:
+        _client_cache[key] = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+    return _client_cache[key]
+
+
+def svc() -> Client:
+    """عميل بصلاحيات الخدمة — للعمليات الموثوقة فقط (يتجاوز RLS)."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+        raise HTTPException(
+            503,
+            "الخادم غير مهيأ: مفتاح الخدمة SUPABASE_SERVICE_KEY غير موجود.",
+        )
+    if "service" not in _client_cache:
+        _client_cache["service"] = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+    return _client_cache["service"]
+
+
+def user_db(token: str) -> Client:
+    """عميل بجلسة المستخدم — كل السياسات (RLS) تُطبق عليه."""
+    c = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+    try:
+        c.postgrest.auth(token)
+    except Exception:  # إصدارات قديمة
+        pass
+    return c
+
+
+# ====================================================================
+# 3) أدوات مساعدة
+# ====================================================================
+
+
+def now() -> datetime:
+    return datetime.now(TIMEZONE)
+
+
+def iso(dt: Optional[datetime] = None) -> str:
+    return (dt or now()).isoformat()
+
+
+def sb_error(exc: Exception) -> str:
+    """تحويل خطأ Supabase إلى رسالة مقروءة."""
+    msg = getattr(exc, "message", None) or str(exc)
+    details = getattr(exc, "details", None)
+    hint = getattr(exc, "hint", None)
+    parts = [str(msg)]
+    if details:
+        parts.append(f"({details})")
+    if hint:
+        parts.append(f"[{hint}]")
+    text = " ".join(parts).strip()
+    return text[:400] or "خطأ غير معروف في قاعدة البيانات"
+
+
+def ok(data: Any = None, **extra) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {"ok": True}
+    if data is not None:
+        payload["data"] = data
+    payload.update(extra)
+    return payload
+
+
+def run(builder) -> Any:
+    """تنفيذ استعلام PostgREST مع تحويل الأخطاء إلى HTTP 400."""
+    try:
+        return builder.execute()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, sb_error(exc)) from exc
+
+
+def first(res) -> Optional[Dict[str, Any]]:
+    rows = getattr(res, "data", None) or []
+    return rows[0] if rows else None
+
+
+def rows(res) -> List[Dict[str, Any]]:
+    return getattr(res, "data", None) or []
+
+
+def page(limit: int, offset: int) -> tuple[int, int]:
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    return limit, offset
+
+
+def profiles_map(ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """جلب ملفات المستخدمين دفعة واحدة (بدون join معقد)."""
+    ids = [i for i in {*ids} if i]
+    if not ids:
+        return {}
+    try:
+        res = run(
+            svc()
+            .table(TABLE_PROFILES)
+            .select("id, username, display_name, avatar_url, bio, account_status")
+            .in_("id", ids)
+        )
+        return {r["id"]: r for r in rows(res)}
+    except HTTPException:
+        return {}
+
+
+def attach_authors(items: List[Dict[str, Any]], key: str = "user_id") -> List[Dict[str, Any]]:
+    pm = profiles_map([i.get(key) for i in items])
+    for item in items:
+        item["author"] = pm.get(item.get(key) or "")
+    return items
+
+
+def count_of(table: str, column: str, value: Any) -> int:
+    try:
+        res = run(svc().table(table).select("id", count="exact").eq(column, value).limit(1))
+        return int(getattr(res, "count", 0) or 0)
+    except HTTPException:
+        return 0
+
+
+def int_or_zero(v: Any) -> int:
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return 0
+
+
+def point_value(row: Dict[str, Any]) -> int:
+    for key in (COL_POINTS, "points", "amount", "delta", "change", "value"):
+        if key in row and row[key] is not None:
+            return int_or_zero(row[key])
+    return 0
+
+
+def level_for(points: int) -> Dict[str, Any]:
+    table = [
+        (0, "مبتدئ", "Beginner"),
+        (1000, "نشيط", "Active"),
+        (2500, "متفاعل", "Engaged"),
+        (5000, "محترف", "Pro"),
+        (10000, "أسطوري", "Legendary"),
+        (25000, "نخبة", "Elite"),
+        (50000, "إمبراطور", "Emperor"),
+    ]
+    current = table[0]
+    nxt = None
+    for i, (threshold, ar, en) in enumerate(table):
+        if points >= threshold:
+            current = (threshold, ar, en)
+            nxt = table[i + 1] if i + 1 < len(table) else None
+    return {
+        "points": points,
+        "level": current[1],
+        "level_en": current[2],
+        "next_level": nxt[1] if nxt else None,
+        "next_level_at": nxt[0] if nxt else None,
+        "remaining": (nxt[0] - points) if nxt else 0,
+        "progress": round(((points - current[0]) / (nxt[0] - current[0])) * 100, 1) if nxt else 100.0,
+    }
+
+
+def today_key(user_id: str, tag: str) -> str:
+    """uuid ثابت لكل مستخدم/يوم — لضمان عدم التكرار (idempotency)."""
+    day = now().date().isoformat()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"amadworld:{tag}:{user_id}:{day}"))
+
+
+# ====================================================================
+# 4) المصادقة
+# ====================================================================
+
+
+def _extract_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        return parts[1].strip() or None
+    return authorization.strip() or None
+
+
+def user_from_token(token: str) -> Dict[str, Any]:
+    try:
+        res = anon_client().auth.get_user(token)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(401, f"جلسة غير صالحة أو منتهية: {sb_error(exc)}") from exc
+    user = getattr(res, "user", None)
+    if not user:
+        raise HTTPException(401, "جلسة غير صالحة.")
+    return {
+        "id": str(user.id),
+        "email": getattr(user, "email", None),
+        "phone": getattr(user, "phone", None),
+        "user_metadata": getattr(user, "user_metadata", None) or {},
+        "created_at": getattr(user, "created_at", None),
+        "token": token,
+    }
+
+
+def get_current_user(authorization: str = Header(default=None)) -> Dict[str, Any]:
+    token = _extract_token(authorization)
+    if not token:
+        raise HTTPException(401, "مطلوب تسجيل الدخول (Authorization: Bearer <token>).")
+    return user_from_token(token)
+
+
+def get_optional_user(authorization: str = Header(default=None)) -> Optional[Dict[str, Any]]:
+    token = _extract_token(authorization)
+    if not token:
+        return None
+    try:
+        return user_from_token(token)
+    except HTTPException:
+        return None
+
+
+def is_admin(user_id: str) -> bool:
+    if not user_id:
+        return False
+    if OWNER_USER_ID and user_id == OWNER_USER_ID:
+        return True
+    try:
+        res = run(
+            svc().table(TABLE_ADMINS).select("user_id").eq("user_id", user_id).limit(1)
+        )
+        return bool(rows(res))
+    except HTTPException:
+        return False
+
+
+def get_current_admin(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    if not is_admin(user["id"]):
+        raise HTTPException(403, "هذه العملية للإدارة فقط.")
+    return user
+
+
+def db_for(user: Dict[str, Any]) -> Client:
+    """عميل بجلسة المستخدم: RLS يتحكم في كل قراءة/كتابة."""
+    return user_db(user["token"])
+
+
+# ====================================================================
+# 5) النقاط (العمليات الموثوقة فقط — عبر مفتاح الخدمة)
+# ====================================================================
+
+
+def award_points(
+    user_id: str,
+    amount: int,
+    tx_type: str,
+    reason: str,
+    reference_id: Optional[str] = None,
+) -> bool:
+    """
+    إضافة (أو خصم) نقاط بشكل آمن:
+    - reference_id يمنع التكرار (index فريد في قاعدة البيانات).
+    - يرجع True إذا أُضيفت، False إذا كانت مكررة.
+    """
+    if not amount:
+        return False
+    payload = {
+        "user_id": user_id,
+        COL_POINTS: amount,
+        "reason": reason,
+        "transaction_type": tx_type,
+        "reference_id": reference_id or str(uuid.uuid4()),
+    }
+    try:
+        run(svc().table(TABLE_POINTS).insert(payload))
+        return True
+    except HTTPException as exc:
+        text = str(exc.detail).lower()
+        if "duplicate" in text or "unique" in text or "23505" in text:
+            return False
+        log.warning("award_points failed: %s", exc.detail)
+        return False
+
+
+def points_balance(user_id: str) -> int:
+    try:
+        res = run(svc().table(TABLE_POINTS).select("*").eq("user_id", user_id))
+        return sum(point_value(r) for r in rows(res))
+    except HTTPException:
+        return 0
+
+
+def points_today(user_id: str) -> int:
+    start = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        res = run(
+            svc()
+            .table(TABLE_POINTS)
+            .select("*")
+            .eq("user_id", user_id)
+            .gte("created_at", start.isoformat())
+        )
+        return sum(point_value(r) for r in rows(res))
+    except HTTPException:
+        return 0
+
+
+def award_capped(user_id: str, amount: int, tx_type: str, reason: str, ref: Optional[str]) -> bool:
+    """منح النقاط مع احترام السقف اليومي."""
+    if points_today(user_id) + amount > POINTS_DAILY_CAP:
+        return False
+    return award_points(user_id, amount, tx_type, reason, ref)
+
+
+# ====================================================================
+# 6) النماذج (Pydantic)
+# ====================================================================
+
+
+class SignupIn(BaseModel):
+    email: str
+    password: str = Field(min_length=8, max_length=72)
+    username: str
+    display_name: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str
+
+
+class OtpSendIn(BaseModel):
+    email: str
+
+
+class OtpVerifyIn(BaseModel):
+    email: str
+    token: str
+    type: str = "email"
+
+
+class PasswordResetIn(BaseModel):
+    email: str
+    new_password: str = Field(min_length=8, max_length=72)
+    token: Optional[str] = None
+
+
+class ProfileUpdateIn(BaseModel):
+    display_name: Optional[str] = Field(default=None, max_length=60)
+    bio: Optional[str] = Field(default=None, max_length=300)
+    username: Optional[str] = None
+    avatar_url: Optional[str] = None
+    cover_url: Optional[str] = None
+
+
+class PostIn(BaseModel):
+    content: str = Field(default="", max_length=5000)
+    media: List[Dict[str, str]] = Field(default_factory=list)  # [{url,type}]
+    visibility: str = "public"
+    poll: Optional[Dict[str, Any]] = None
+
+
+class PostUpdateIn(BaseModel):
+    content: Optional[str] = Field(default=None, max_length=5000)
+    visibility: Optional[str] = None
+
+
+class CommentIn(BaseModel):
+    content: str = Field(min_length=1, max_length=1000)
+
+
+class PollVoteIn(BaseModel):
+    option_id: str
+
+
+class StoryIn(BaseModel):
+    media_url: str
+    caption: Optional[str] = None
+    media_type: str = "image"
+
+
+class HighlightIn(BaseModel):
+    title: str = Field(min_length=1, max_length=60)
+    cover_url: Optional[str] = None
+    story_ids: List[str] = Field(default_factory=list)
+
+
+class ChatIn(BaseModel):
+    members: List[str] = Field(min_length=1)
+    conversation_type: str = "direct"
+    title: Optional[str] = None
+
+
+class MessageIn(BaseModel):
+    content: str = Field(default="", max_length=5000)
+    reply_to: Optional[str] = None
+    attachment_url: Optional[str] = None
+    attachment_type: Optional[str] = None
+
+
+class ReactionIn(BaseModel):
+    reaction: str = Field(min_length=1, max_length=16)
+
+
+class MediaInteractionIn(BaseModel):
+    interaction_type: str = "like"  # like | save | hide
+
+
+class WatchEventIn(BaseModel):
+    event_type: str  # impression/view/complete/skip/like/share/save/hide/search
+    watch_seconds: int = 0
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class GamePlayIn(BaseModel):
+    score: int = 0
+    duration_seconds: int = 0
+    result: str = "finished"
+
+
+class RedeemIn(BaseModel):
+    pass
+
+
+class VerifyRequestIn(BaseModel):
+    request_type: str = "official"
+    reason: Optional[str] = None
+    evidence_url: Optional[str] = None
+
+
+class SubscribeIn(BaseModel):
+    subscription_type: str  # verified | vip
+    plan_code: Optional[str] = None
+
+
+class TicketIn(BaseModel):
+    subject: str = Field(min_length=3, max_length=120)
+    message: str = Field(min_length=5, max_length=4000)
+
+
+class TicketReplyIn(BaseModel):
+    status: Optional[str] = None
+    admin_response: Optional[str] = None
+
+
+class NotificationSettingsIn(BaseModel):
+    likes_enabled: Optional[bool] = None
+    comments_enabled: Optional[bool] = None
+    follows_enabled: Optional[bool] = None
+    messages_enabled: Optional[bool] = None
+    system_enabled: Optional[bool] = None
+
+
+class ReportIn(BaseModel):
+    target_type: str
+    target_id: str
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class AnnouncementIn(BaseModel):
+    title: str = Field(min_length=2, max_length=120)
+    content: str = Field(min_length=2)
+    image_url: Optional[str] = None
+    is_active: bool = True
+    starts_at: Optional[str] = None
+    ends_at: Optional[str] = None
+
+
+class GameIn(BaseModel):
+    title: str
+    description: Optional[str] = None
+    category: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    game_url: Optional[str] = None
+    provider: Optional[str] = None
+    is_active: bool = True
+
+
+class AdminUserPatchIn(BaseModel):
+    account_status: Optional[str] = None
+    ban: Optional[bool] = None
+
+
+class GrantPointsIn(BaseModel):
+    user_id: str
+    amount: int
+    reason: str = "منحة إدارية"
+
+
+class FeatureFlagIn(BaseModel):
+    feature_key: str
+    is_enabled: bool = True
+    description: Optional[str] = None
+
+
+class MaintenanceIn(BaseModel):
+    is_active: bool
+    reason: Optional[str] = None
+# ====================================================================
+# 7) التطبيق + الوسائط
+# ====================================================================
+
+app = FastAPI(
+    title=APP_NAME,
+    version=VERSION,
+    description="واجهة Amad World الكاملة — اجتماعي، سينما، ألعاب، نقاط، اشتراكات، إدارة.",
+    docs_url="/docs",
+    redoc_url="/redoc",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# حد بسيط لمحاولات الدخول (حماية من التخمين) — في الذاكرة لكل عملية
+_attempts: Dict[str, deque] = defaultdict(lambda: deque(maxlen=30))
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_ATTEMPTS = 12
+
+
+def rate_limit(key: str, limit: int = LOGIN_MAX_ATTEMPTS, window: int = LOGIN_WINDOW_SECONDS) -> None:
+    q = _attempts[key]
+    now_ts = time.time()
+    while q and now_ts - q[0] > window:
+        q.popleft()
+    if len(q) >= limit:
+        raise HTTPException(429, "محاولات كثيرة. انتظر بضع دقائق ثم أعد المحاولة.")
+    q.append(now_ts)
+
+
+@app.middleware("http")
+async def add_meta(request: Request, call_next):
+    started = time.time()
+    response = await call_next(request)
+    response.headers["X-App"] = f"{APP_NAME} {VERSION}"
+    response.headers["X-Response-Time"] = f"{round((time.time() - started) * 1000, 1)}ms"
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def http_error_handler(request: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"ok": False, "error": exc.detail, "path": request.url.path},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception):  # noqa: BLE001
+    log.exception("unhandled error on %s", request.url.path)
+    # تسجيل الخطأ في قاعدة البيانات (بدون أي بيانات حساسة)
+    try:
+        svc().table("error_logs").insert(
+            {
+                "error_type": type(exc).__name__,
+                "message": str(exc)[:500],
+                "severity": "error",
+                "metadata": {"path": request.url.path, "method": request.method},
+            }
+        ).execute()
+    except Exception:  # noqa: BLE001
+        pass
+    return JSONResponse(
+        status_code=500,
+        content={"ok": False, "error": "صار خطأ في الخادم. جرّب مرة ثانية."},
+    )
+
+
+# ====================================================================
+# 8) الصفحة الرئيسية + فحص الصحة
+# ====================================================================
+
+HOME_HTML = """<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AMAD WORLD API</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center;
+         background: radial-gradient(1200px 600px at 50% -10%, #2a1150 0%, #0a0a0f 55%, #050507 100%);
+         font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif; color:#eee; }
+  .card { width:min(680px, 92vw); padding:38px 28px; border-radius:22px;
+          background: rgba(20,18,30,.72); border:1px solid rgba(168,120,255,.28);
+          box-shadow: 0 24px 80px rgba(120,60,255,.18); text-align:center; }
+  .logo { font-size:46px; font-weight:800; letter-spacing:6px;
+          background:linear-gradient(90deg,#c9a6ff,#8b5cf6,#e6e6ff);
+          -webkit-background-clip:text; background-clip:text; color:transparent; }
+  h1 { margin:10px 0 4px; font-size:22px; font-weight:600; }
+  p  { margin:6px 0; color:#b9b4c9; font-size:14px; line-height:1.8; }
+  .links { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin-top:22px; }
+  a { padding:10px 18px; border-radius:12px; text-decoration:none; font-size:14px;
+      color:#fff; background:linear-gradient(135deg,#7c3aed,#a855f7);
+      border:1px solid rgba(255,255,255,.12); }
+  a.ghost { background:transparent; border:1px solid rgba(168,120,255,.45); color:#d9c9ff; }
+  .badge { display:inline-block; margin-top:16px; font-size:12px; color:#9d95b3; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">AMW</div>
+    <h1>AMAD WORLD</h1>
+    <p>كل عالمك في مكان واحد</p>
+    <p>الخادم شغّال والواجهة البرمجية جاهزة ✅</p>
+    <div class="links">
+      <a href="/docs">توثيق الـ API</a>
+      <a class="ghost" href="/health">فحص الحالة</a>
+      <a class="ghost" href="/api/announcements">الإعلانات</a>
+    </div>
+    <div class="badge">v__VERSION__</div>
+  </div>
+</body>
+</html>"""
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def home():
-    if SETTINGS["maintenance"]:
-        return render_template_string(HOME + "<script>document.getElementById('maintenanceBanner').style.display='block';</script>")
-    return render_template_string(HOME)
-@app.route("/login")
-def login_page(): return LOGIN
-if __name__=="__main__":
-    port=int(os.environ.get("PORT",5000)); app.run(host="0.0.0.0", port=port)
+    return HOME_HTML.replace("__VERSION__", VERSION)
+
+
+@app.get("/health", tags=["System"])
+def health():
+    status = {
+        "ok": True,
+        "app": APP_NAME,
+        "version": VERSION,
+        "time": iso(),
+        "supabase_url": bool(SUPABASE_URL),
+        "anon_key": bool(SUPABASE_ANON_KEY),
+        "service_key": bool(SUPABASE_SERVICE_KEY),
+    }
+    db_ok = False
+    try:
+        svc().table(TABLE_GAMES).select("id").limit(1).execute()
+        db_ok = True
+    except Exception as exc:  # noqa: BLE001
+        status["db_error"] = str(exc)[:200]
+    status["database"] = db_ok
+    return status
+
+
+# ====================================================================
+# 9) المصادقة — /api/auth
+# ====================================================================
+
+
+@app.post("/api/auth/signup", tags=["Auth"])
+def signup(payload: SignupIn):
+    """
+    إنشاء حساب جديد:
+    بريد + كلمة مرور + معرف فريد. ثم إنشاء الملف الشخصي تلقائياً.
+    """
+    username = payload.username.strip().lstrip("@").lower()
+    if not USERNAME_RE.match(username):
+        raise HTTPException(400, "المعرف لازم 3-20 حرف: أحرف إنجليزية وأرقام و _ فقط.")
+    if username in RESERVED_USERNAMES or username == OWNER_USERNAME:
+        raise HTTPException(400, "هذا المعرف محجوز.")
+
+    # منع تكرار المعرف
+    exists = run(svc().table(TABLE_PROFILES).select("id").eq("username", username).limit(1))
+    if rows(exists):
+        raise HTTPException(409, "المعرف مستخدم من قبل. اختر معرفاً ثانياً.")
+
+    try:
+        res = anon_client().auth.sign_up(
+            {
+                "email": payload.email,
+                "password": payload.password,
+                "phone": payload.phone or None,
+                "options": {"data": {"username": username, "display_name": payload.display_name or username}},
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, sb_error(exc)) from exc
+
+    user = getattr(res, "user", None)
+    if not user:
+        raise HTTPException(400, "تعذر إنشاء الحساب. جرّب بريداً آخر.")
+
+    profile = {
+        "id": str(user.id),
+        "username": username,
+        "display_name": payload.display_name or username,
+        "bio": "",
+        "account_status": "active",
+    }
+    try:
+        run(svc().table(TABLE_PROFILES).upsert(profile, on_conflict="id"))
+    except HTTPException as exc:
+        log.warning("profile create failed: %s", exc.detail)
+
+    session = getattr(res, "session", None)
+    return ok(
+        {
+            "user": {"id": str(user.id), "email": user.email},
+            "profile": profile,
+            "needs_email_confirmation": session is None,
+            "access_token": getattr(session, "access_token", None) if session else None,
+            "refresh_token": getattr(session, "refresh_token", None) if session else None,
+        }
+    )
+
+
+@app.post("/api/auth/login", tags=["Auth"])
+def login(payload: LoginIn, request: Request):
+    rate_limit(f"login:{request.client.host if request.client else 'unknown'}")
+    try:
+        res = anon_client().auth.sign_in_with_password(
+            {"email": payload.email, "password": payload.password}
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(401, "البريد أو كلمة المرور غير صحيحة.") from exc
+
+    session = getattr(res, "session", None)
+    user = getattr(res, "user", None)
+    if not session or not user:
+        raise HTTPException(401, "تعذر تسجيل الدخول. تأكد من تأكيد البريد أولاً.")
+
+    profile = None
+    try:
+        profile = first(
+            run(svc().table(TABLE_PROFILES).select("*").eq("id", str(user.id)).limit(1))
+        )
+    except HTTPException:
+        pass
+
+    return ok(
+        {
+            "access_token": session.access_token,
+            "refresh_token": session.refresh_token,
+            "expires_in": getattr(session, "expires_in", None),
+            "token_type": "bearer",
+            "user": {"id": str(user.id), "email": user.email},
+            "profile": profile,
+        }
+    )
+
+
+@app.post("/api/auth/refresh", tags=["Auth"])
+def refresh(payload: RefreshIn):
+    try:
+        res = anon_client().auth.refresh_session(payload.refresh_token)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(401, sb_error(exc)) from exc
+    session = getattr(res, "session", None)
+    if not session:
+        raise HTTPException(401, "تعذر تجديد الجلسة. سجّل الدخول من جديد.")
+    return ok(
+        {
+            "access_token": session.access_token,
+            "refresh_token": session.refresh_token,
+            "expires_in": getattr(session, "expires_in", None),
+        }
+    )
+
+
+@app.post("/api/auth/logout", tags=["Auth"])
+def logout(user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        user_db(user["token"]).auth.sign_out()
+    except Exception:  # noqa: BLE001
+        pass
+    return ok({"message": "تم تسجيل الخروج."})
+
+
+@app.post("/api/auth/logout-all", tags=["Auth"])
+def logout_all(user: Dict[str, Any] = Depends(get_current_user)):
+    """تسجيل الخروج من جميع الأجهزة."""
+    try:
+        svc().auth.admin.sign_out(user["token"], "global")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("global signout failed: %s", exc)
+    try:
+        run(
+            svc()
+            .table("user_devices")
+            .update({"revoked_at": iso()})
+            .eq("user_id", user["id"])
+            .is_("revoked_at", "null")
+        )
+    except HTTPException:
+        pass
+    return ok({"message": "تم إنهاء كل الجلسات."})
+
+
+@app.post("/api/auth/otp/send", tags=["Auth"])
+def otp_send(payload: OtpSendIn):
+    try:
+        anon_client().auth.sign_in_with_otp({"email": payload.email})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, sb_error(exc)) from exc
+    return ok({"message": "أرسلنا رمز التحقق إلى بريدك."})
+
+
+@app.post("/api/auth/otp/verify", tags=["Auth"])
+def otp_verify(payload: OtpVerifyIn):
+    try:
+        res = anon_client().auth.verify_otp(
+            {"email": payload.email, "token": payload.token, "type": payload.type}
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, "الرمز غير صحيح أو منتهي.") from exc
+    session = getattr(res, "session", None)
+    user = getattr(res, "user", None)
+    return ok(
+        {
+            "access_token": getattr(session, "access_token", None) if session else None,
+            "refresh_token": getattr(session, "refresh_token", None) if session else None,
+            "user": {"id": str(user.id), "email": user.email} if user else None,
+        }
+    )
+
+
+@app.post("/api/auth/password/forgot", tags=["Auth"])
+def password_forgot(payload: OtpSendIn):
+    try:
+        anon_client().auth.reset_password_for_email(payload.email)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, sb_error(exc)) from exc
+    return ok({"message": "إذا كان البريد مسجلاً، وصلتك رسالة إعادة التعيين."})
+
+
+@app.post("/api/auth/password/reset", tags=["Auth"])
+def password_reset(payload: PasswordResetIn, user: Dict[str, Any] = Depends(get_current_user)):
+    """تغيير كلمة المرور لمستخدم مسجّل الدخول."""
+    try:
+        svc().auth.admin.update_user_by_id(user["id"], {"password": payload.new_password})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, sb_error(exc)) from exc
+    return ok({"message": "تم تحديث كلمة المرور."})
+
+
+@app.get("/api/auth/me", tags=["Auth"])
+def auth_me(user: Dict[str, Any] = Depends(get_current_user)):
+    profile = None
+    try:
+        profile = first(run(user_db(user["token"]).table(TABLE_PROFILES).select("*").eq("id", user["id"]).limit(1)))
+    except HTTPException:
+        pass
+    points = points_balance(user["id"])
+    return ok(
+        {
+            "user": {"id": user["id"], "email": user["email"]},
+            "profile": profile,
+            "points": points,
+            "level": level_for(points),
+            "is_admin": is_admin(user["id"]),
+        }
+    )
+
+
+# ====================================================================
+# 10) الملفات الشخصية والمتابعة والحظر
+# ====================================================================
+
+
+@app.get("/api/profiles/{username}", tags=["Profiles"])
+def get_profile(username: str, viewer: Optional[Dict[str, Any]] = Depends(get_optional_user)):
+    uname = username.strip().lstrip("@").lower()
+    prof = first(run(svc().table(TABLE_PROFILES).select("*").eq("username", uname).limit(1)))
+    if not prof:
+        raise HTTPException(404, "المستخدم غير موجود.")
+    uid = prof["id"]
+    data = dict(prof)
+    data["followers"] = count_of(TABLE_FOLLOWS, "followed_id", uid)
+    data["following"] = count_of(TABLE_FOLLOWS, "follower_id", uid)
+    data["posts_count"] = count_of(TABLE_POSTS, "user_id", uid)
+    data["points"] = points_balance(uid)
+    data["level"] = level_for(data["points"])
+    data["is_following"] = False
+    data["is_me"] = bool(viewer and viewer["id"] == uid)
+    if viewer and not data["is_me"]:
+        try:
+            res = run(
+                svc()
+                .table(TABLE_FOLLOWS)
+                .select("follower_id")
+                .eq("follower_id", viewer["id"])
+                .eq("followed_id", uid)
+                .limit(1)
+            )
+            data["is_following"] = bool(rows(res))
+        except HTTPException:
+            pass
+    return ok(data)
+
+
+@app.patch("/api/profiles/me", tags=["Profiles"])
+def update_my_profile(payload: ProfileUpdateIn, user: Dict[str, Any] = Depends(get_current_user)):
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not updates:
+        raise HTTPException(400, "لا تغييرات.")
+    if "username" in updates:
+        uname = updates["username"].strip().lstrip("@").lower()
+        if not USERNAME_RE.match(uname):
+            raise HTTPException(400, "المعرف لازم 3-20 حرف: أحرف إنجليزية وأرقام و _ فقط.")
+        if uname in RESERVED_USERNAMES or uname == OWNER_USERNAME:
+            raise HTTPException(400, "هذا المعرف محجوز.")
+        taken = run(svc().table(TABLE_PROFILES).select("id").eq("username", uname).limit(1))
+        if rows(taken) and rows(taken)[0]["id"] != user["id"]:
+            raise HTTPException(409, "المعرف مستخدم من قبل.")
+        updates["username"] = uname
+    updates["updated_at"] = iso()
+    res = run(svc().table(TABLE_PROFILES).update(updates).eq("id", user["id"]))
+    return ok(first(res))
+
+
+def _upload(user: Dict[str, Any], file: UploadFile, bucket: str, kind: str) -> str:
+    if not file:
+        raise HTTPException(400, "لم يتم إرسال ملف.")
+    content = file.file.read()
+    size_mb = len(content) / (1024 * 1024)
+    if size_mb > MAX_UPLOAD_MB:
+        raise HTTPException(413, f"حجم الملف كبير. الحد {MAX_UPLOAD_MB} ميجا.")
+    ext = os.path.splitext(file.filename or "")[1].lower() or ".bin"
+    path = f"{user['id']}/{kind}-{uuid.uuid4().hex}{ext}"
+    ctype = file.content_type or "application/octet-stream"
+    try:
+        user_db(user["token"]).storage.from_(bucket).upload(
+            path, content, {"content-type": ctype, "upsert": "true"}
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"فشل رفع الملف: {sb_error(exc)}") from exc
+    try:
+        url = user_db(user["token"]).storage.from_(bucket).get_public_url(path)
+        if isinstance(url, dict):
+            url = url.get("publicURL") or url.get("publicUrl")
+    except Exception:  # noqa: BLE001
+        url = f"{SUPABASE_URL}/storage/v1/object/public/{bucket}/{path}"
+    return url
+
+
+@app.post("/api/profiles/me/avatar", tags=["Profiles"])
+def upload_avatar(file: UploadFile = File(...), user: Dict[str, Any] = Depends(get_current_user)):
+    url = _upload(user, file, AVATAR_BUCKET, "avatar")
+    run(svc().table(TABLE_PROFILES).update({"avatar_url": url, "updated_at": iso()}).eq("id", user["id"]))
+    return ok({"avatar_url": url})
+
+
+@app.post("/api/profiles/me/cover", tags=["Profiles"])
+def upload_cover(file: UploadFile = File(...), user: Dict[str, Any] = Depends(get_current_user)):
+    url = _upload(user, file, AVATAR_BUCKET, "cover")
+    run(svc().table(TABLE_PROFILES).update({"cover_url": url, "updated_at": iso()}).eq("id", user["id"]))
+    return ok({"cover_url": url})
+
+
+@app.post("/api/profiles/{user_id}/follow", tags=["Profiles"])
+def follow(user_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    if user_id == user["id"]:
+        raise HTTPException(400, "ما تقدر تتابع نفسك.")
+    target = first(run(svc().table(TABLE_PROFILES).select("id, account_status").eq("id", user_id).limit(1)))
+    if not target:
+        raise HTTPException(404, "المستخدم غير موجود.")
+    existing = run(
+        svc().table(TABLE_FOLLOWS).select("*")
+        .eq("follower_id", user["id"]).eq("followed_id", user_id).limit(1)
+    )
+    if not rows(existing):
+        run(svc().table(TABLE_FOLLOWS).insert({"follower_id": user["id"], "followed_id": user_id}))
+    return ok({"following": True})
+
+
+@app.delete("/api/profiles/{user_id}/follow", tags=["Profiles"])
+def unfollow(user_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    run(svc().table(TABLE_FOLLOWS).delete().eq("follower_id", user["id"]).eq("followed_id", user_id))
+    return ok({"following": False})
+
+
+@app.get("/api/profiles/{user_id}/followers", tags=["Profiles"])
+def followers(user_id: str, limit: int = 30, offset: int = 0):
+    limit, offset = page(limit, offset)
+    res = run(
+        svc().table(TABLE_FOLLOWS).select("follower_id, created_at")
+        .eq("followed_id", user_id).order("created_at", desc=True).range(offset, offset + limit - 1)
+    )
+    items = rows(res)
+    pm = profiles_map([i["follower_id"] for i in items])
+    return ok([{**i, "profile": pm.get(i["follower_id"])} for i in items])
+
+
+@app.get("/api/profiles/{user_id}/following", tags=["Profiles"])
+def following(user_id: str, limit: int = 30, offset: int = 0):
+    limit, offset = page(limit, offset)
+    res = run(
+        svc().table(TABLE_FOLLOWS).select("followed_id, created_at")
+        .eq("follower_id", user_id).order("created_at", desc=True).range(offset, offset + limit - 1)
+    )
+    items = rows(res)
+    pm = profiles_map([i["followed_id"] for i in items])
+    return ok([{**i, "profile": pm.get(i["followed_id"])} for i in items])
+
+
+@app.post("/api/users/{user_id}/block", tags=["Profiles"])
+def block_user(user_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    if user_id == user["id"]:
+        raise HTTPException(400, "ما تقدر تحظر نفسك.")
+    try:
+        run(svc().table(TABLE_BLOCKS).insert({"blocker_id": user["id"], "blocked_id": user_id}))
+    except HTTPException as exc:
+        if "duplicate" not in str(exc.detail).lower():
+            raise
+    run(svc().table(TABLE_FOLLOWS).delete().eq("follower_id", user["id"]).eq("followed_id", user_id))
+    return ok({"blocked": True})
+
+
+@app.delete("/api/users/{user_id}/block", tags=["Profiles"])
+def unblock_user(user_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    run(svc().table(TABLE_BLOCKS).delete().eq("blocker_id", user["id"]).eq("blocked_id", user_id))
+    return ok({"blocked": False})
+
+
+@app.post("/api/users/{user_id}/mute", tags=["Profiles"])
+def mute_user(user_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        run(svc().table(TABLE_MUTES).insert({"muter_id": user["id"], "muted_id": user_id}))
+    except HTTPException as exc:
+        if "duplicate" not in str(exc.detail).lower():
+            raise
+    return ok({"muted": True})
+
+
+@app.delete("/api/users/{user_id}/mute", tags=["Profiles"])
+def unmute_user(user_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    run(svc().table(TABLE_MUTES).delete().eq("muter_id", user["id"]).eq("muted_id", user_id))
+    return ok({"muted": False})
+
+
+# ====================================================================
+# 11) المنشورات + الإعجابات + المحفوظات + التعليقات + الاستطلاعات
+# ====================================================================
+
+
+def _post_ids_of(res) -> List[str]:
+    return [r["id"] for r in rows(res) if r.get("id")]
+
+
+def _decorate_posts(items: List[Dict[str, Any]], viewer_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """إضافة الكاتب + العدادات + حالة الإعجاب/الحفظ."""
+    if not items:
+        return items
+    attach_authors(items)
+    ids = [i["id"] for i in items]
+
+    likes_count: Dict[str, int] = defaultdict(int)
+    comments_count: Dict[str, int] = defaultdict(int)
+    my_likes: set = set()
+    my_saves: set = set()
+
+    try:
+        like_rows = rows(run(svc().table(TABLE_LIKES).select("post_id, user_id").in_("post_id", ids)))
+        for r in like_rows:
+            likes_count[r["post_id"]] += 1
+            if viewer_id and r.get("user_id") == viewer_id:
+                my_likes.add(r["post_id"])
+    except HTTPException:
+        pass
+
+    try:
+        c_rows = rows(run(svc().table(TABLE_COMMENTS).select("post_id").in_("post_id", ids)))
+        for r in c_rows:
+            comments_count[r["post_id"]] += 1
+    except HTTPException:
+        pass
+
+    if viewer_id:
+        try:
+            s_rows = rows(
+                run(svc().table(TABLE_SAVES).select("post_id").eq("user_id", viewer_id).in_("post_id", ids))
+            )
+            my_saves = {r["post_id"] for r in s_rows}
+        except HTTPException:
+            pass
+
+    for item in items:
+        pid = item["id"]
+        item["likes"] = likes_count.get(pid, 0)
+        item["comments"] = comments_count.get(pid, 0)
+        item["liked"] = pid in my_likes
+        item["saved"] = pid in my_saves
+    return items
+
+
+@app.post("/api/posts", tags=["Posts"])
+def create_post(payload: PostIn, user: Dict[str, Any] = Depends(get_current_user)):
+    """
+    نشر منشور: نص + وسائط (صور/فيديو) + استطلاع اختياري.
+    يمنح 50 نقطة (مرة واحدة لكل منشور، وبسقف يومي).
+    """
+    if not payload.content.strip() and not payload.media and not payload.poll:
+        raise HTTPException(400, "المنشور فاضي: اكتب نص أو أضف صورة/فيديو.")
+    if payload.visibility not in ("public", "followers", "private"):
+        raise HTTPException(400, "الخصوصية: public / followers / private")
+
+    body = {
+        "user_id": user["id"],
+        COL_POST_CONTENT: payload.content.strip(),
+        COL_POST_VISIBILITY: payload.visibility,
+    }
+    post = first(run(user_db(user["token"]).table(TABLE_POSTS).insert(body)))
+    if not post:
+        raise HTTPException(400, "تعذر إنشاء المنشور.")
+
+    post_id = post["id"]
+
+    for idx, media in enumerate(payload.media[:10]):
+        if not media.get("url"):
+            continue
+        try:
+            run(
+                svc().table("post_media").insert(
+                    {
+                        "post_id": post_id,
+                        "media_url": media["url"],
+                        "media_type": media.get("type", "image"),
+                        "position": idx,
+                    }
+                )
+            )
+        except HTTPException as exc:
+            log.warning("post_media insert failed: %s", exc.detail)
+
+    if payload.poll and payload.poll.get("question"):
+        poll = first(
+            run(
+                svc().table("polls").insert(
+                    {"post_id": post_id, "question": str(payload.poll["question"])[:300]}
+                )
+            )
+        )
+        if poll:
+            for i, opt in enumerate(payload.poll.get("options", [])[:6]):
+                if str(opt).strip():
+                    run(
+                        svc().table("poll_options").insert(
+                            {"poll_id": poll["id"], "option_text": str(opt)[:120], "position": i}
+                        )
+                    )
+
+    awarded = award_capped(user["id"], POINTS_POST, "post_publish", "نشر منشور", post_id)
+    return ok({"post": _decorate_posts([post], user["id"])[0], "points_awarded": POINTS_POST if awarded else 0})
+
+
+@app.get("/api/posts/feed", tags=["Posts"])
+def feed(
+    limit: int = 20,
+    offset: int = 0,
+    username: Optional[str] = None,
+    viewer: Optional[Dict[str, Any]] = Depends(get_optional_user),
+):
+    """آخر المنشورات (RLS تمنع غير المسموح)."""
+    limit, offset = page(limit, offset)
+    client = user_db(viewer["token"]) if viewer else svc()
+    q = client.table(TABLE_POSTS).select("*").order("created_at", desc=True)
+    if not viewer:
+        # زائر غير مسجّل: المنشورات العامة فقط (حتى لا يتجاوز مفتاح الخدمة سياسات RLS)
+        q = q.eq(COL_POST_VISIBILITY, "public")
+    if username:
+        prof = first(run(svc().table(TABLE_PROFILES).select("id").eq("username", username.lstrip("@")).limit(1)))
+        if not prof:
+            raise HTTPException(404, "المستخدم غير موجود.")
+        q = q.eq("user_id", prof["id"])
+    res = run(q.range(offset, offset + limit - 1))
+    items = _decorate_posts(rows(res), viewer["id"] if viewer else None)
+    return ok(items, count=len(items), limit=limit, offset=offset)
+
+
+@app.get("/api/posts/saved", tags=["Posts"])
+def saved_posts(
+    limit: int = 20, offset: int = 0, user: Dict[str, Any] = Depends(get_current_user)
+):
+    limit, offset = page(limit, offset)
+    s = rows(
+        run(
+            svc().table(TABLE_SAVES).select("post_id, created_at")
+            .eq("user_id", user["id"]).order("created_at", desc=True)
+            .range(offset, offset + limit - 1)
+        )
+    )
+    ids = [i["post_id"] for i in s]
+    if not ids:
+        return ok([])
+    p = rows(run(svc().table(TABLE_POSTS).select("*").in_("id", ids)))
+    return ok(_decorate_posts(p, user["id"]))
+
+
+@app.get("/api/posts/{post_id}", tags=["Posts"])
+def get_post(post_id: str, viewer: Optional[Dict[str, Any]] = Depends(get_optional_user)):
+    post = first(run(svc().table(TABLE_POSTS).select("*").eq("id", post_id).limit(1)))
+    if not post:
+        raise HTTPException(404, "المنشور غير موجود.")
+    if not viewer and post.get(COL_POST_VISIBILITY, "public") != "public":
+        raise HTTPException(403, "هذا المنشور خاص.")
+    media = rows(run(svc().table("post_media").select("*").eq("post_id", post_id).order("position")))
+    poll = first(run(svc().table("polls").select("*").eq("post_id", post_id).limit(1)))
+    data = _decorate_posts([post], viewer["id"] if viewer else None)[0]
+    data["media"] = media
+    if poll:
+        options = rows(run(svc().table("poll_options").select("*").eq("poll_id", poll["id"]).order("position")))
+        votes = rows(run(svc().table("poll_votes").select("option_id, user_id").eq("poll_id", poll["id"])))
+        tally: Dict[str, int] = defaultdict(int)
+        for v in votes:
+            tally[v["option_id"]] += 1
+        for opt in options:
+            opt["votes"] = tally.get(opt["id"], 0)
+        poll["options"] = options
+        poll["total_votes"] = len(votes)
+        poll["my_vote"] = next(
+            (v["option_id"] for v in votes if viewer and v.get("user_id") == viewer["id"]), None
+        )
+    data["poll"] = poll
+    return ok(data)
+
+
+@app.patch("/api/posts/{post_id}", tags=["Posts"])
+def update_post(post_id: str, payload: PostUpdateIn, user: Dict[str, Any] = Depends(get_current_user)):
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not updates:
+        raise HTTPException(400, "لا تغييرات.")
+    if COL_POST_CONTENT in updates:
+        updates[COL_POST_CONTENT] = updates.pop("content")
+    updates["updated_at"] = iso()
+    res = run(
+        user_db(user["token"]).table(TABLE_POSTS).update(updates).eq("id", post_id).eq("user_id", user["id"])
+    )
+    if not rows(res):
+        raise HTTPException(403, "ما تقدر تعدّل هذا المنشور.")
+    return ok(first(res))
+
+
+@app.delete("/api/posts/{post_id}", tags=["Posts"])
+def delete_post(post_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(
+        user_db(user["token"]).table(TABLE_POSTS).delete().eq("id", post_id).eq("user_id", user["id"])
+    )
+    if not rows(res):
+        raise HTTPException(403, "ما تقدر تحذف هذا المنشور.")
+    return ok({"deleted": True})
+
+
+@app.post("/api/posts/{post_id}/like", tags=["Posts"])
+def like_post(post_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        run(user_db(user["token"]).table(TABLE_LIKES).insert({"post_id": post_id, "user_id": user["id"]}))
+    except HTTPException as exc:
+        if "duplicate" not in str(exc.detail).lower():
+            raise
+    return ok({"liked": True, "likes": count_of(TABLE_LIKES, "post_id", post_id)})
+
+
+@app.delete("/api/posts/{post_id}/like", tags=["Posts"])
+def unlike_post(post_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    run(
+        user_db(user["token"]).table(TABLE_LIKES).delete()
+        .eq("post_id", post_id).eq("user_id", user["id"])
+    )
+    return ok({"liked": False, "likes": count_of(TABLE_LIKES, "post_id", post_id)})
+
+
+@app.post("/api/posts/{post_id}/save", tags=["Posts"])
+def save_post(post_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        run(user_db(user["token"]).table(TABLE_SAVES).insert({"post_id": post_id, "user_id": user["id"]}))
+    except HTTPException as exc:
+        if "duplicate" not in str(exc.detail).lower():
+            raise
+    return ok({"saved": True})
+
+
+@app.delete("/api/posts/{post_id}/save", tags=["Posts"])
+def unsave_post(post_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    run(
+        user_db(user["token"]).table(TABLE_SAVES).delete()
+        .eq("post_id", post_id).eq("user_id", user["id"])
+    )
+    return ok({"saved": False})
+
+
+@app.post("/api/posts/{post_id}/repost", tags=["Posts"])
+def repost(post_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    original = first(run(svc().table(TABLE_POSTS).select("*").eq("id", post_id).limit(1)))
+    if not original:
+        raise HTTPException(404, "المنشور غير موجود.")
+    body = {
+        "user_id": user["id"],
+        COL_POST_CONTENT: original.get(COL_POST_CONTENT) or "",
+        COL_POST_VISIBILITY: "public",
+        "repost_of": post_id,
+    }
+    try:
+        post = first(run(user_db(user["token"]).table(TABLE_POSTS).insert(body)))
+    except HTTPException:
+        body.pop("repost_of", None)
+        post = first(run(user_db(user["token"]).table(TABLE_POSTS).insert(body)))
+    return ok({"post": _decorate_posts([post], user["id"])[0] if post else None})
+
+
+@app.get("/api/posts/{post_id}/comments", tags=["Comments"])
+def list_comments(post_id: str, limit: int = 30, offset: int = 0):
+    limit, offset = page(limit, offset)
+    res = run(
+        svc().table(TABLE_COMMENTS).select("*")
+        .eq("post_id", post_id).order("created_at", desc=False)
+        .range(offset, offset + limit - 1)
+    )
+    items = [c for c in rows(res) if not c.get("deleted_at")]
+    return ok(attach_authors(items))
+
+
+@app.post("/api/posts/{post_id}/comments", tags=["Comments"])
+def add_comment(post_id: str, payload: CommentIn, user: Dict[str, Any] = Depends(get_current_user)):
+    body = {"post_id": post_id, "user_id": user["id"], "content": payload.content.strip()}
+    comment = first(run(user_db(user["token"]).table(TABLE_COMMENTS).insert(body)))
+    if not comment:
+        raise HTTPException(400, "تعذر إضافة التعليق.")
+    attach_authors([comment])
+    return ok(comment)
+
+
+@app.delete("/api/comments/{comment_id}", tags=["Comments"])
+def delete_comment(comment_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    comment = first(run(svc().table(TABLE_COMMENTS).select("*").eq("id", comment_id).limit(1)))
+    if not comment:
+        raise HTTPException(404, "التعليق غير موجود.")
+    if comment.get("user_id") != user["id"] and not is_admin(user["id"]):
+        raise HTTPException(403, "ما تقدر تحذف تعليق غيرك.")
+    run(svc().table(TABLE_COMMENTS).update({"deleted_at": iso()}).eq("id", comment_id))
+    return ok({"deleted": True})
+
+
+@app.post("/api/posts/{post_id}/poll/vote", tags=["Posts"])
+def vote_poll(post_id: str, payload: PollVoteIn, user: Dict[str, Any] = Depends(get_current_user)):
+    poll = first(run(svc().table("polls").select("*").eq("post_id", post_id).limit(1)))
+    if not poll:
+        raise HTTPException(404, "لا يوجد استطلاع على هذا المنشور.")
+    if poll.get("expires_at") and str(poll["expires_at"]) < iso():
+        raise HTTPException(400, "انتهى وقت التصويت.")
+    option = first(
+        run(svc().table("poll_options").select("*").eq("id", payload.option_id).eq("poll_id", poll["id"]).limit(1))
+    )
+    if not option:
+        raise HTTPException(404, "الخيار غير موجود.")
+    try:
+        run(
+            user_db(user["token"]).table("poll_votes").insert(
+                {"poll_id": poll["id"], "option_id": payload.option_id, "user_id": user["id"]}
+            )
+        )
+    except HTTPException as exc:
+        if "duplicate" in str(exc.detail).lower():
+            raise HTTPException(409, "صوّتت من قبل.") from exc
+        raise
+    return ok({"voted": True})
+
+
+# ====================================================================
+# 12) القصص (Stories) والتغطيات المميزة (Highlights)
+# ====================================================================
+
+
+@app.post("/api/stories", tags=["Stories"])
+def create_story(payload: StoryIn, user: Dict[str, Any] = Depends(get_current_user)):
+    body = {
+        "user_id": user["id"],
+        COL_STORY_MEDIA: payload.media_url,
+        "caption": payload.caption,
+        "media_type": payload.media_type,
+        "expires_at": (now() + timedelta(hours=24)).isoformat(),
+    }
+    try:
+        story = first(run(user_db(user["token"]).table(TABLE_STORIES).insert(body)))
+    except HTTPException:
+        body.pop("media_type", None)
+        body.pop("caption", None)
+        story = first(run(user_db(user["token"]).table(TABLE_STORIES).insert(body)))
+    if not story:
+        raise HTTPException(400, "تعذر إنشاء القصة.")
+    awarded = award_capped(user["id"], POINTS_STORY, "story_publish", "نشر قصة", story.get("id"))
+    return ok({"story": story, "points_awarded": POINTS_STORY if awarded else 0})
+
+
+@app.get("/api/stories/feed", tags=["Stories"])
+def stories_feed(user: Dict[str, Any] = Depends(get_current_user)):
+    """قصص المتابَعين + قصصي، غير المنتهية."""
+    ids = [user["id"]]
+    try:
+        f = rows(run(svc().table(TABLE_FOLLOWS).select("followed_id").eq("follower_id", user["id"])))
+        ids += [i["followed_id"] for i in f]
+    except HTTPException:
+        pass
+    res = run(
+        svc().table(TABLE_STORIES).select("*").in_("user_id", ids)
+        .gt("expires_at", iso()).order("created_at", desc=True).limit(100)
+    )
+    items = attach_authors(rows(res))
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for s in items:
+        uid = s["user_id"]
+        if uid not in grouped:
+            grouped[uid] = {"user_id": uid, "author": s.get("author"), "stories": []}
+        grouped[uid]["stories"].append(s)
+    return ok(list(grouped.values()))
+
+
+@app.post("/api/stories/{story_id}/view", tags=["Stories"])
+def view_story(story_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        run(svc().table(TABLE_STORY_VIEWS).insert({"story_id": story_id, "viewer_id": user["id"]}))
+    except HTTPException as exc:
+        if "duplicate" not in str(exc.detail).lower():
+            pass
+    return ok({"viewed": True})
+
+
+@app.get("/api/stories/{story_id}/viewers", tags=["Stories"])
+def story_viewers(story_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    story = first(run(svc().table(TABLE_STORIES).select("user_id").eq("id", story_id).limit(1)))
+    if not story:
+        raise HTTPException(404, "القصة غير موجودة.")
+    if story["user_id"] != user["id"] and not is_admin(user["id"]):
+        raise HTTPException(403, "هذه القائمة لصاحب القصة فقط.")
+    res = run(svc().table(TABLE_STORY_VIEWS).select("viewer_id, created_at").eq("story_id", story_id))
+    items = rows(res)
+    pm = profiles_map([i["viewer_id"] for i in items])
+    return ok([{**i, "profile": pm.get(i["viewer_id"])} for i in items])
+
+
+@app.delete("/api/stories/{story_id}", tags=["Stories"])
+def delete_story(story_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    run(
+        user_db(user["token"]).table(TABLE_STORIES).delete()
+        .eq("id", story_id).eq("user_id", user["id"])
+    )
+    return ok({"deleted": True})
+
+
+@app.post("/api/highlights", tags=["Stories"])
+def create_highlight(payload: HighlightIn, user: Dict[str, Any] = Depends(get_current_user)):
+    hl = first(
+        run(
+            svc().table("story_highlights").insert(
+                {"user_id": user["id"], "title": payload.title, "cover_url": payload.cover_url}
+            )
+        )
+    )
+    if not hl:
+        raise HTTPException(400, "تعذر إنشاء التغطية.")
+    for idx, sid in enumerate(payload.story_ids[:20]):
+        try:
+            run(
+                svc().table("story_highlight_items").insert(
+                    {"highlight_id": hl["id"], "story_id": sid, "position": idx}
+                )
+            )
+        except HTTPException:
+            continue
+    return ok(hl)
+
+
+@app.get("/api/highlights", tags=["Stories"])
+def list_highlights(user_id: Optional[str] = None, user: Dict[str, Any] = Depends(get_current_user)):
+    target = user_id or user["id"]
+    if target != user["id"] and not is_admin(user["id"]):
+        raise HTTPException(403, "تغطيات غيرك خاصة.")
+    res = run(svc().table("story_highlights").select("*").eq("user_id", target).order("created_at", desc=True))
+    items = rows(res)
+    for hl in items:
+        hl["items"] = rows(
+            run(svc().table("story_highlight_items").select("*").eq("highlight_id", hl["id"]).order("position"))
+        )
+    return ok(items)
+
+
+@app.delete("/api/highlights/{highlight_id}", tags=["Stories"])
+def delete_highlight(highlight_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    hl = first(run(svc().table("story_highlights").select("user_id").eq("id", highlight_id).limit(1)))
+    if not hl:
+        raise HTTPException(404, "التغطية غير موجودة.")
+    if hl["user_id"] != user["id"] and not is_admin(user["id"]):
+        raise HTTPException(403, "ليست لك.")
+    run(svc().table("story_highlights").delete().eq("id", highlight_id))
+    return ok({"deleted": True})
+# ====================================================================
+# 13) الدردشة (محادثات + رسائل + قراءة + تفاعلات + مرفقات)
+# ====================================================================
+
+
+def _conversation_ids(user_id: str) -> List[str]:
+    try:
+        res = run(svc().table(TABLE_MEMBERS).select("conversation_id").eq("user_id", user_id))
+        return [r["conversation_id"] for r in rows(res)]
+    except HTTPException:
+        return []
+
+
+def _is_member(conversation_id: str, user_id: str) -> bool:
+    try:
+        res = run(
+            svc().table(TABLE_MEMBERS).select("conversation_id")
+            .eq("conversation_id", conversation_id).eq("user_id", user_id).limit(1)
+        )
+        return bool(rows(res))
+    except HTTPException:
+        return False
+
+
+@app.get("/api/chats", tags=["Chat"])
+def list_chats(user: Dict[str, Any] = Depends(get_current_user)):
+    ids = _conversation_ids(user["id"])
+    if not ids:
+        return ok([])
+    convs = rows(run(svc().table(TABLE_CONVERSATIONS).select("*").in_("id", ids).order("created_at", desc=True)))
+    for c in convs:
+        members = rows(run(svc().table(TABLE_MEMBERS).select("user_id").eq("conversation_id", c["id"])))
+        member_ids = [m["user_id"] for m in members]
+        pm = profiles_map(member_ids)
+        last = first(
+            run(
+                svc().table(TABLE_MESSAGES).select("*").eq("conversation_id", c["id"])
+                .order("created_at", desc=True).limit(1)
+            )
+        )
+        c["members"] = [pm.get(m) for m in member_ids]
+        c["other_user"] = next(
+            (pm.get(m) for m in member_ids if m != user["id"]), None
+        )
+        c["last_message"] = last
+    return ok(convs)
+
+
+@app.post("/api/chats", tags=["Chat"])
+def create_chat(payload: ChatIn, user: Dict[str, Any] = Depends(get_current_user)):
+    members = list({*payload.members, user["id"]})
+    if payload.conversation_type == "direct":
+        if len(members) != 2:
+            raise HTTPException(400, "المحادثة الفردية تحتاج مستخدمين اثنين.")
+        # هل توجد محادثة فردية سابقة بينهم؟
+        for cid in _conversation_ids(user["id"]):
+            m = rows(run(svc().table(TABLE_MEMBERS).select("user_id").eq("conversation_id", cid)))
+            m_ids = {x["user_id"] for x in m}
+            if m_ids == set(members):
+                conv = first(run(svc().table(TABLE_CONVERSATIONS).select("*").eq("id", cid).limit(1)))
+                if conv and conv.get("conversation_type", "direct") == "direct":
+                    return ok(conv, existed=True)
+        body = {"conversation_type": "direct", "title": None}
+    else:
+        body = {"conversation_type": "group", "title": payload.title or "مجموعة"}
+
+    try:
+        conv = first(run(svc().table(TABLE_CONVERSATIONS).insert(body)))
+    except HTTPException:
+        conv = first(run(svc().table(TABLE_CONVERSATIONS).insert({"conversation_type": payload.conversation_type})))
+    if not conv:
+        raise HTTPException(400, "تعذر إنشاء المحادثة.")
+    for uid in members:
+        try:
+            run(svc().table(TABLE_MEMBERS).insert({"conversation_id": conv["id"], "user_id": uid}))
+        except HTTPException:
+            continue
+    return ok(conv)
+
+
+@app.get("/api/chats/{conversation_id}", tags=["Chat"])
+def get_chat(conversation_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    if not _is_member(conversation_id, user["id"]) and not is_admin(user["id"]):
+        raise HTTPException(403, "ما أنت عضو في هذه المحادثة.")
+    conv = first(run(svc().table(TABLE_CONVERSATIONS).select("*").eq("id", conversation_id).limit(1)))
+    if not conv:
+        raise HTTPException(404, "المحادثة غير موجودة.")
+    members = rows(run(svc().table(TABLE_MEMBERS).select("user_id").eq("conversation_id", conversation_id)))
+    pm = profiles_map([m["user_id"] for m in members])
+    conv["members"] = [pm.get(m["user_id"]) for m in members]
+    return ok(conv)
+
+
+@app.post("/api/chats/{conversation_id}/members", tags=["Chat"])
+def add_members(conversation_id: str, payload: ChatIn, user: Dict[str, Any] = Depends(get_current_user)):
+    if not _is_member(conversation_id, user["id"]):
+        raise HTTPException(403, "ما أنت عضو في هذه المحادثة.")
+    added = []
+    for uid in payload.members:
+        try:
+            run(svc().table(TABLE_MEMBERS).insert({"conversation_id": conversation_id, "user_id": uid}))
+            added.append(uid)
+        except HTTPException:
+            continue
+    return ok({"added": added})
+
+
+@app.get("/api/chats/{conversation_id}/messages", tags=["Chat"])
+def list_messages(
+    conversation_id: str,
+    limit: int = 40,
+    before: Optional[str] = None,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    if not _is_member(conversation_id, user["id"]) and not is_admin(user["id"]):
+        raise HTTPException(403, "ما أنت عضو في هذه المحادثة.")
+    limit = max(1, min(limit, 100))
+    q = (
+        svc().table(TABLE_MESSAGES).select("*")
+        .eq("conversation_id", conversation_id)
+        .order("created_at", desc=True)
+    )
+    if before:
+        q = q.lt("created_at", before)
+    items = [m for m in rows(run(q.limit(limit))) if not m.get("deleted_at")]
+    attach_authors(items, key="sender_id")
+    items.reverse()
+    return ok(items)
+
+
+@app.post("/api/chats/{conversation_id}/messages", tags=["Chat"])
+def send_message(conversation_id: str, payload: MessageIn, user: Dict[str, Any] = Depends(get_current_user)):
+    if not _is_member(conversation_id, user["id"]):
+        raise HTTPException(403, "ما أنت عضو في هذه المحادثة.")
+    if not payload.content.strip() and not payload.attachment_url:
+        raise HTTPException(400, "الرسالة فاضية.")
+    body = {
+        "conversation_id": conversation_id,
+        "sender_id": user["id"],
+        COL_MESSAGE_BODY: payload.content.strip(),
+    }
+    if payload.reply_to:
+        body["reply_to"] = payload.reply_to
+    msg = first(run(user_db(user["token"]).table(TABLE_MESSAGES).insert(body)))
+    if not msg:
+        raise HTTPException(400, "تعذر إرسال الرسالة.")
+    if payload.attachment_url:
+        try:
+            run(
+                svc().table("message_attachments").insert(
+                    {
+                        "message_id": msg["id"],
+                        "uploader_id": user["id"],
+                        "file_url": payload.attachment_url,
+                        "file_type": payload.attachment_type or "file",
+                    }
+                )
+            )
+        except HTTPException as exc:
+            log.warning("attachment insert failed: %s", exc.detail)
+    attach_authors([msg], key="sender_id")
+    return ok(msg)
+
+
+@app.patch("/api/messages/{message_id}", tags=["Chat"])
+def edit_message(message_id: str, payload: CommentIn, user: Dict[str, Any] = Depends(get_current_user)):
+    msg = first(run(svc().table(TABLE_MESSAGES).select("*").eq("id", message_id).limit(1)))
+    if not msg:
+        raise HTTPException(404, "الرسالة غير موجودة.")
+    if msg.get("sender_id") != user["id"]:
+        raise HTTPException(403, "ما تقدر تعدّل رسالة غيرك.")
+    res = run(
+        user_db(user["token"]).table(TABLE_MESSAGES)
+        .update({COL_MESSAGE_BODY: payload.content.strip(), "edited_at": iso()})
+        .eq("id", message_id)
+    )
+    return ok(first(res))
+
+
+@app.delete("/api/messages/{message_id}", tags=["Chat"])
+def delete_message(message_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    msg = first(run(svc().table(TABLE_MESSAGES).select("*").eq("id", message_id).limit(1)))
+    if not msg:
+        raise HTTPException(404, "الرسالة غير موجودة.")
+    if msg.get("sender_id") != user["id"] and not is_admin(user["id"]):
+        raise HTTPException(403, "ما تقدر تحذف رسالة غيرك.")
+    run(svc().table(TABLE_MESSAGES).update({"deleted_at": iso()}).eq("id", message_id))
+    return ok({"deleted": True})
+
+
+@app.post("/api/messages/{message_id}/read", tags=["Chat"])
+def mark_read(message_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    msg = first(run(svc().table(TABLE_MESSAGES).select("conversation_id").eq("id", message_id).limit(1)))
+    if not msg:
+        raise HTTPException(404, "الرسالة غير موجودة.")
+    if not _is_member(msg["conversation_id"], user["id"]):
+        raise HTTPException(403, "ما أنت عضو في هذه المحادثة.")
+    try:
+        run(svc().table("message_reads").insert({"message_id": message_id, "user_id": user["id"]}))
+    except HTTPException as exc:
+        if "duplicate" not in str(exc.detail).lower():
+            pass
+    return ok({"read": True})
+
+
+@app.get("/api/messages/{message_id}/reads", tags=["Chat"])
+def message_reads(message_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    msg = first(run(svc().table(TABLE_MESSAGES).select("conversation_id").eq("id", message_id).limit(1)))
+    if not msg:
+        raise HTTPException(404, "الرسالة غير موجودة.")
+    if not _is_member(msg["conversation_id"], user["id"]):
+        raise HTTPException(403, "ما أنت عضو في هذه المحادثة.")
+    res = run(svc().table("message_reads").select("user_id, read_at").eq("message_id", message_id))
+    items = rows(res)
+    pm = profiles_map([i["user_id"] for i in items])
+    return ok([{**i, "profile": pm.get(i["user_id"])} for i in items])
+
+
+@app.post("/api/messages/{message_id}/reactions", tags=["Chat"])
+def add_reaction(message_id: str, payload: ReactionIn, user: Dict[str, Any] = Depends(get_current_user)):
+    msg = first(run(svc().table(TABLE_MESSAGES).select("conversation_id").eq("id", message_id).limit(1)))
+    if not msg:
+        raise HTTPException(404, "الرسالة غير موجودة.")
+    if not _is_member(msg["conversation_id"], user["id"]):
+        raise HTTPException(403, "ما أنت عضو في هذه المحادثة.")
+    try:
+        run(
+            user_db(user["token"]).table("message_reactions").insert(
+                {"message_id": message_id, "user_id": user["id"], "reaction": payload.reaction}
+            )
+        )
+    except HTTPException as exc:
+        if "duplicate" not in str(exc.detail).lower():
+            raise
+        run(
+            svc().table("message_reactions").update({"reaction": payload.reaction})
+            .eq("message_id", message_id).eq("user_id", user["id"])
+        )
+    return ok({"reacted": True})
+
+
+@app.get("/api/messages/{message_id}/reactions", tags=["Chat"])
+def list_reactions(message_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(svc().table("message_reactions").select("*").eq("message_id", message_id))
+    items = rows(res)
+    tally: Dict[str, int] = defaultdict(int)
+    for i in items:
+        tally[i["reaction"]] += 1
+    return ok({"reactions": tally, "details": items})
+
+
+@app.post("/api/chats/{conversation_id}/attachment", tags=["Chat"])
+def upload_chat_file(
+    conversation_id: str,
+    file: UploadFile = File(...),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    if not _is_member(conversation_id, user["id"]):
+        raise HTTPException(403, "ما أنت عضو في هذه المحادثة.")
+    url = _upload(user, file, MEDIA_BUCKET, "chat")
+    return ok({"url": url, "type": file.content_type or "file", "name": file.filename})
+
+
+# --- البث الفوري (شبه حقيقي) عبر WebSocket: يستعلم الجديد كل ثانيتين ---
+@app.websocket("/ws/chat/{conversation_id}")
+async def chat_socket(websocket: WebSocket, conversation_id: str, token: str = Query(default="")):
+    await websocket.accept()
+    try:
+        user = await run_in_threadpool(user_from_token, token) if token else None
+    except HTTPException:
+        user = None
+    if not user:
+        await websocket.send_json({"ok": False, "error": "unauthorized"})
+        await websocket.close()
+        return
+    try:
+        member = await run_in_threadpool(_is_member, conversation_id, user["id"])
+    except Exception:  # noqa: BLE001
+        member = False
+    if not member:
+        await websocket.send_json({"ok": False, "error": "not a member"})
+        await websocket.close()
+        return
+
+    await websocket.send_json({"ok": True, "event": "connected", "conversation_id": conversation_id})
+
+    def fetch_new(since: str) -> List[Dict[str, Any]]:
+        q = (
+            svc().table(TABLE_MESSAGES).select("*")
+            .eq("conversation_id", conversation_id)
+            .gt("created_at", since)
+            .order("created_at")
+            .limit(50)
+        )
+        items = rows(run(q))
+        return attach_authors(items, key="sender_id")
+
+    last_seen = iso()
+    try:
+        while True:
+            await run_in_threadpool(lambda: None)  # فسح للمهام الأخرى
+            new_messages = await run_in_threadpool(fetch_new, last_seen)
+            if new_messages:
+                last_seen = new_messages[-1]["created_at"]
+                await websocket.send_json({"ok": True, "event": "messages", "data": new_messages})
+            await run_in_threadpool(time.sleep, 2.0)
+    except WebSocketDisconnect:
+        return
+    except Exception:  # noqa: BLE001
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ====================================================================
+# 14) السينما / الوسائط الخارجية + التوصيات
+# ====================================================================
+
+
+@app.get("/api/media", tags=["Cinema"])
+def list_media(
+    category: Optional[str] = None,
+    q: Optional[str] = None,
+    featured: bool = False,
+    limit: int = 24,
+    offset: int = 0,
+):
+    limit, offset = page(limit, offset)
+    query = svc().table(TABLE_MEDIA).select("*").eq("is_active", True)
+    if category:
+        query = query.eq("category", category)
+    if featured:
+        query = query.eq("is_featured", True)
+    if q:
+        query = query.ilike("title", f"%{q}%")
+    res = run(query.order("created_at", desc=True).range(offset, offset + limit - 1))
+    return ok(rows(res))
+
+
+@app.get("/api/media/categories", tags=["Cinema"])
+def media_categories():
+    res = run(svc().table(TABLE_MEDIA).select("category").eq("is_active", True).limit(1000))
+    tally: Dict[str, int] = defaultdict(int)
+    for r in rows(res):
+        if r.get("category"):
+            tally[r["category"]] += 1
+    return ok([{"category": k, "count": v} for k, v in sorted(tally.items(), key=lambda x: -x[1])])
+
+
+@app.get("/api/media/{media_id}", tags=["Cinema"])
+def get_media(media_id: str, viewer: Optional[Dict[str, Any]] = Depends(get_optional_user)):
+    item = first(run(svc().table(TABLE_MEDIA).select("*").eq("id", media_id).limit(1)))
+    if not item:
+        raise HTTPException(404, "المحتوى غير موجود.")
+    item["likes"] = count_of("media_interactions", "media_id", media_id)
+    if viewer:
+        mine = rows(
+            run(
+                svc().table("media_interactions").select("interaction_type")
+                .eq("user_id", viewer["id"]).eq("media_id", media_id)
+            )
+        )
+        item["my_interactions"] = [m["interaction_type"] for m in mine]
+    return ok(item)
+
+
+@app.get("/api/media/{media_id}/similar", tags=["Cinema"])
+def similar_media(media_id: str, limit: int = 12):
+    item = first(run(svc().table(TABLE_MEDIA).select("category").eq("id", media_id).limit(1)))
+    if not item:
+        raise HTTPException(404, "المحتوى غير موجود.")
+    query = svc().table(TABLE_MEDIA).select("*").eq("is_active", True).neq("id", media_id)
+    if item.get("category"):
+        query = query.eq("category", item["category"])
+    return ok(rows(run(query.limit(limit))))
+
+
+@app.post("/api/media/{media_id}/interaction", tags=["Cinema"])
+def media_interaction(
+    media_id: str, payload: MediaInteractionIn, user: Dict[str, Any] = Depends(get_current_user)
+):
+    if payload.interaction_type not in ("like", "save", "hide"):
+        raise HTTPException(400, "النوع: like / save / hide")
+    try:
+        run(
+            user_db(user["token"]).table("media_interactions").insert(
+                {"user_id": user["id"], "media_id": media_id, "interaction_type": payload.interaction_type}
+            )
+        )
+    except HTTPException as exc:
+        if "duplicate" in str(exc.detail).lower():
+            return ok({"already": True})
+        raise
+    return ok({"done": True, "type": payload.interaction_type})
+
+
+@app.delete("/api/media/{media_id}/interaction", tags=["Cinema"])
+def remove_media_interaction(
+    media_id: str, interaction_type: str = "like", user: Dict[str, Any] = Depends(get_current_user)
+):
+    run(
+        user_db(user["token"]).table("media_interactions").delete()
+        .eq("user_id", user["id"]).eq("media_id", media_id).eq("interaction_type", interaction_type)
+    )
+    return ok({"removed": True})
+
+
+@app.post("/api/media/{media_id}/event", tags=["Cinema"])
+def media_event(media_id: str, payload: WatchEventIn, user: Dict[str, Any] = Depends(get_current_user)):
+    """تسجيل مشاهدة/تخطي/إكمال — يُستخدم للتوصيات وللاستئناف من حيث توقفت."""
+    allowed = {"impression", "view", "complete", "skip", "like", "share", "save", "hide", "search"}
+    if payload.event_type not in allowed:
+        raise HTTPException(400, f"النوع يجب أن يكون أحد: {sorted(allowed)}")
+    try:
+        run(
+            svc().table("recommendation_events").insert(
+                {
+                    "user_id": user["id"],
+                    "media_id": media_id,
+                    "event_type": payload.event_type,
+                    "watch_seconds": max(0, payload.watch_seconds),
+                    "metadata": payload.metadata or {},
+                }
+            )
+        )
+    except HTTPException as exc:
+        log.warning("recommendation_events insert failed: %s", exc.detail)
+    return ok({"logged": True})
+
+
+@app.get("/api/media/continue/watching", tags=["Cinema"])
+def continue_watching(user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(
+        svc().table("recommendation_events").select("*")
+        .eq("user_id", user["id"]).in_("event_type", ["view", "skip"])
+        .order("created_at", desc=True).limit(200)
+    )
+    latest: Dict[str, Dict[str, Any]] = {}
+    for e in rows(res):
+        mid = e.get("media_id")
+        if mid and mid not in latest:
+            latest[mid] = e
+    ids = list(latest.keys())[:20]
+    if not ids:
+        return ok([])
+    media = rows(run(svc().table(TABLE_MEDIA).select("*").in_("id", ids)))
+    for m in media:
+        m["last_event"] = latest.get(m["id"])
+    return ok(media)
+
+
+@app.get("/api/recommendations", tags=["Cinema"])
+def recommendations(limit: int = 12, user: Dict[str, Any] = Depends(get_current_user)):
+    """توصيات بسيطة: أكثر ما يتفاعل معه المستخدم + الأكثر مشاهدة عاماً."""
+    limit = max(1, min(limit, 50))
+    seen: set = set()
+    try:
+        ev = rows(
+            run(
+                svc().table("recommendation_events").select("media_id")
+                .eq("user_id", user["id"]).limit(300)
+            )
+        )
+        seen = {e["media_id"] for e in ev if e.get("media_id")}
+    except HTTPException:
+        pass
+    query = svc().table(TABLE_MEDIA).select("*").eq("is_active", True)
+    if seen:
+        query = query.not_.in_("id", list(seen))
+    return ok(rows(run(query.order("created_at", desc=True).limit(limit))))
+
+
+# ====================================================================
+# 15) الألعاب + الإنجازات + الترتيب
+# ====================================================================
+
+
+@app.get("/api/games", tags=["Games"])
+def list_games(category: Optional[str] = None, q: Optional[str] = None, limit: int = 24, offset: int = 0):
+    limit, offset = page(limit, offset)
+    query = svc().table(TABLE_GAMES).select("*").eq("is_active", True)
+    if category:
+        query = query.eq("category", category)
+    if q:
+        query = query.ilike("title", f"%{q}%")
+    return ok(rows(run(query.order("created_at", desc=True).range(offset, offset + limit - 1))))
+
+
+@app.get("/api/games/leaderboard", tags=["Games"])
+def games_leaderboard(limit: int = 50):
+    res = run(svc().table(TABLE_POINTS).select("*").limit(5000))
+    tally: Dict[str, int] = defaultdict(int)
+    for r in rows(res):
+        if r.get("user_id"):
+            tally[r["user_id"]] += point_value(r)
+    top = sorted(tally.items(), key=lambda x: -x[1])[: max(1, min(limit, 100))]
+    pm = profiles_map([u for u, _ in top])
+    return ok(
+        [
+            {"rank": i + 1, "user_id": uid, "points": pts, "profile": pm.get(uid)}
+            for i, (uid, pts) in enumerate(top)
+        ]
+    )
+
+
+@app.get("/api/games/history", tags=["Games"])
+def game_history(limit: int = 30, user: Dict[str, Any] = Depends(get_current_user)):
+    limit = max(1, min(limit, 100))
+    res = run(
+        svc().table(TABLE_GAME_HISTORY).select("*")
+        .eq("user_id", user["id"]).order("created_at", desc=True).limit(limit)
+    )
+    return ok(rows(res))
+
+
+@app.get("/api/games/{game_id}", tags=["Games"])
+def get_game(game_id: str):
+    game = first(run(svc().table(TABLE_GAMES).select("*").eq("id", game_id).limit(1)))
+    if not game:
+        raise HTTPException(404, "اللعبة غير موجودة.")
+    game["plays"] = count_of(TABLE_GAME_HISTORY, "game_id", game_id)
+    game["achievements"] = rows(
+        run(svc().table("game_achievements").select("*").eq("game_id", game_id))
+    )
+    return ok(game)
+
+
+@app.post("/api/games/{game_id}/play", tags=["Games"])
+def play_game(game_id: str, payload: GamePlayIn, user: Dict[str, Any] = Depends(get_current_user)):
+    """تسجيل جلسة لعب. النقاط تُمنح فقط عند إكمال اللعب وبسقف يومي."""
+    game = first(run(svc().table(TABLE_GAMES).select("id, title").eq("id", game_id).limit(1)))
+    if not game:
+        raise HTTPException(404, "اللعبة غير موجودة.")
+    body = {
+        "user_id": user["id"],
+        "game_id": game_id,
+        "score": max(0, payload.score),
+        "duration_seconds": max(0, payload.duration_seconds),
+        "result": payload.result,
+    }
+    try:
+        record = first(run(user_db(user["token"]).table(TABLE_GAME_HISTORY).insert(body)))
+    except HTTPException:
+        body.pop("score", None)
+        body.pop("duration_seconds", None)
+        body.pop("result", None)
+        record = first(run(user_db(user["token"]).table(TABLE_GAME_HISTORY).insert(body)))
+    awarded = 0
+    if payload.result == "finished":
+        if award_capped(user["id"], POINTS_DAILY_CHALLENGE, "game_play", f"لعب {game.get('title')}", str(uuid.uuid4())):
+            awarded = POINTS_DAILY_CHALLENGE
+    return ok({"record": record, "points_awarded": awarded})
+
+
+@app.post("/api/games/achievements/{achievement_id}/claim", tags=["Games"])
+def claim_game_achievement(
+    achievement_id: str, user: Dict[str, Any] = Depends(get_current_user)
+):
+    ach = first(
+        run(svc().table("game_achievements").select("*").eq("id", achievement_id).limit(1))
+    )
+    if not ach:
+        raise HTTPException(404, "الإنجاز غير موجود.")
+    try:
+        run(
+            user_db(user["token"]).table("user_game_achievements").insert(
+                {"user_id": user["id"], "achievement_id": achievement_id}
+            )
+        )
+    except HTTPException as exc:
+        if "duplicate" in str(exc.detail).lower():
+            raise HTTPException(409, "استلمت هذا الإنجاز من قبل.") from exc
+        raise
+    reward = int_or_zero(ach.get("points_reward"))
+    if reward:
+        award_points(user["id"], reward, "achievement", f"إنجاز: {ach.get('title')}", achievement_id)
+    return ok({"claimed": True, "points_awarded": reward})
+
+
+# ====================================================================
+# 16) البحث الشامل
+# ====================================================================
+
+
+@app.get("/api/search", tags=["Search"])
+def search(q: str, limit: int = 8):
+    term = (q or "").strip()
+    if len(term) < 2:
+        raise HTTPException(400, "اكتب حرفين على الأقل.")
+    limit = max(1, min(limit, 20))
+    results: Dict[str, Any] = {"query": term}
+
+    try:
+        results["users"] = rows(
+            run(
+                svc().table(TABLE_PROFILES).select("id, username, display_name, avatar_url")
+                .or_(f"username.ilike.%{term}%,display_name.ilike.%{term}%").limit(limit)
+            )
+        )
+    except HTTPException:
+        results["users"] = []
+
+    try:
+        results["posts"] = _decorate_posts(
+            rows(
+                run(
+                    svc().table(TABLE_POSTS).select("*")
+                    .ilike(COL_POST_CONTENT, f"%{term}%").order("created_at", desc=True).limit(limit)
+                )
+            )
+        )
+    except HTTPException:
+        results["posts"] = []
+
+    try:
+        results["media"] = rows(
+            run(
+                svc().table(TABLE_MEDIA).select("*").eq("is_active", True)
+                .ilike("title", f"%{term}%").limit(limit)
+            )
+        )
+    except HTTPException:
+        results["media"] = []
+
+    try:
+        results["games"] = rows(
+            run(
+                svc().table(TABLE_GAMES).select("*").eq("is_active", True)
+                .ilike("title", f"%{term}%").limit(limit)
+            )
+        )
+    except HTTPException:
+        results["games"] = []
+
+    try:
+        games_tags = rows(
+            run(svc().table(TABLE_GAMES).select("category").ilike("category", f"%{term}%").limit(50))
+        )
+        results["categories"] = sorted({g["category"] for g in games_tags if g.get("category")})
+    except HTTPException:
+        results["categories"] = []
+
+    results["total"] = sum(
+        len(results.get(k) or []) for k in ("users", "posts", "media", "games")
+    )
+    return ok(results)
+
+
+# ====================================================================
+# 17) Nقاط AW: الرصيد، السجل، المكافأة اليومية، الترتيب
+# ====================================================================
+
+
+@app.get("/api/points/balance", tags=["Points"])
+def my_points(user: Dict[str, Any] = Depends(get_current_user)):
+    total = points_balance(user["id"])
+    return ok({"points": total, "today": points_today(user["id"]), "daily_cap": POINTS_DAILY_CAP, "level": level_for(total)})
+
+
+@app.get("/api/points/ledger", tags=["Points"])
+def points_ledger(limit: int = 30, offset: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
+    limit, offset = page(limit, offset)
+    res = run(
+        svc().table(TABLE_POINTS).select("*")
+        .eq("user_id", user["id"]).order("created_at", desc=True)
+        .range(offset, offset + limit - 1)
+    )
+    items = rows(res)
+    for i in items:
+        i["value"] = point_value(i)
+    return ok(items)
+
+
+@app.post("/api/points/daily", tags=["Points"])
+def daily_reward(user: Dict[str, Any] = Depends(get_current_user)):
+    """مكافأة تسجيل الدخول اليومية: مرة واحدة كل 24 ساعة."""
+    ref = today_key(user["id"], "daily_login")
+    since = (now() - timedelta(hours=24)).isoformat()
+    try:
+        recent = rows(
+            run(
+                svc().table(TABLE_POINTS).select("id, created_at")
+                .eq("user_id", user["id"]).eq("transaction_type", "daily_login")
+                .gte("created_at", since).limit(1)
+            )
+        )
+    except HTTPException:
+        recent = []
+    if recent:
+        raise HTTPException(409, "استلمت مكافأة اليوم. ارجع بعد 24 ساعة.")
+
+    if not award_points(user["id"], POINTS_DAILY_LOGIN, "daily_login", "مكافأة الدخول اليومية", ref):
+        raise HTTPException(409, "استلمت مكافأة اليوم من قبل.")
+    total = points_balance(user["id"])
+    return ok({"awarded": POINTS_DAILY_LOGIN, "points": total, "level": level_for(total)})
+
+
+@app.get("/api/points/leaderboard", tags=["Points"])
+def points_leaderboard(limit: int = 100):
+    return games_leaderboard(limit)
+
+
+@app.get("/api/points/level", tags=["Points"])
+def my_level(user: Dict[str, Any] = Depends(get_current_user)):
+    return ok(level_for(points_balance(user["id"])))
+
+
+# ====================================================================
+# 18) متجر المكافآت (استبدال النقاط)
+# ====================================================================
+
+
+@app.get("/api/rewards", tags=["Rewards"])
+def list_rewards():
+    res = run(svc().table("rewards_catalog").select("*").eq("is_active", True).order("points_cost"))
+    return ok(rows(res))
+
+
+@app.get("/api/rewards/redemptions", tags=["Rewards"])
+def my_redemptions(user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(
+        svc().table("reward_redemptions").select("*")
+        .eq("user_id", user["id"]).order("created_at", desc=True)
+    )
+    items = rows(res)
+    for i in items:
+        try:
+            i["reward"] = first(run(svc().table("rewards_catalog").select("*").eq("id", i["reward_id"]).limit(1)))
+        except HTTPException:
+            i["reward"] = None
+    return ok(items)
+
+
+@app.post("/api/rewards/{reward_id}/redeem", tags=["Rewards"])
+def redeem_reward(reward_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    """
+    استبدال نقاط بمكافأة:
+    التحقق من الرصيد، خصم النقاط، ثم تسجيل العملية — بخطوات متسلسلة آمنة.
+    """
+    reward = first(run(svc().table("rewards_catalog").select("*").eq("id", reward_id).limit(1)))
+    if not reward or not reward.get("is_active", True):
+        raise HTTPException(404, "المكافأة غير متوفرة.")
+    cost = int_or_zero(reward.get("points_cost"))
+    balance = points_balance(user["id"])
+    if balance < cost:
+        raise HTTPException(400, f"نقاطك غير كافية. تحتاج {cost - balance} نقطة إضافية.")
+
+    redemption = first(
+        run(
+            svc().table("reward_redemptions").insert(
+                {"user_id": user["id"], "reward_id": reward_id, "points_spent": cost, "status": "pending"}
+            )
+        )
+    )
+    if not redemption:
+        raise HTTPException(400, "تعذر تسجيل الاستبدال.")
+    award_points(user["id"], -cost, "reward_redeem", f"استبدال: {reward.get('title')}", redemption["id"])
+    return ok({"redemption": redemption, "points": points_balance(user["id"])})
+
+
+# ====================================================================
+# 19) الاشتراكات والتوثيق والمدفوعات
+# ====================================================================
+
+
+@app.get("/api/subscriptions/plans", tags=["Subscriptions"])
+def subscription_plans():
+    try:
+        items = rows(run(svc().table("subscription_plans").select("*").eq("is_active", True)))
+        if items:
+            return ok(items)
+    except HTTPException:
+        pass
+    # خطة افتراضية إذا لم تُضف خطط بعد
+    return ok(
+        [
+            {"plan_code": "verified_monthly", "name": "التوثيق الرسمي", "price": 2.99,
+             "currency": "USD", "duration_days": 30, "features": {"badge": "verified"}},
+            {"plan_code": "vip_monthly", "name": "AW VIP", "price": 4.99,
+             "currency": "USD", "duration_days": 30, "features": {"badge": "vip"}},
+        ]
+    )
+
+
+@app.get("/api/subscriptions/me", tags=["Subscriptions"])
+def my_subscription(user: Dict[str, Any] = Depends(get_current_user)):
+    items: List[Dict[str, Any]] = []
+    for table in ("subscriptions", "user_subscriptions"):
+        try:
+            items += rows(
+                run(
+                    svc().table(table).select("*")
+                    .eq("user_id", user["id"]).order("created_at", desc=True).limit(5)
+                )
+            )
+        except HTTPException:
+            continue
+    active = [i for i in items if i.get("status") == "active"]
+    return ok({"items": items, "active": active})
+
+
+@app.post("/api/subscriptions", tags=["Subscriptions"])
+def request_subscription(payload: SubscribeIn, user: Dict[str, Any] = Depends(get_current_user)):
+    """طلب اشتراك — يبقى pending حتى تأكيد الدفع من الخادم."""
+    if payload.subscription_type not in ("verified", "vip"):
+        raise HTTPException(400, "النوع: verified أو vip")
+    price = 2.99 if payload.subscription_type == "verified" else 4.99
+    body = {
+        "user_id": user["id"],
+        "subscription_type": payload.subscription_type,
+        "price": price,
+        "currency": "USD",
+        "status": "pending",
+    }
+    sub = first(run(svc().table("subscriptions").insert(body)))
+    return ok({"subscription": sub, "note": "الطلب مسجل. يُنشّط بعد تأكيد الدفع."})
+
+
+@app.get("/api/payments/me", tags=["Subscriptions"])
+def my_payments(user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(
+        svc().table("payment_transactions").select("*")
+        .eq("user_id", user["id"]).order("created_at", desc=True).limit(50)
+    )
+    return ok(rows(res))
+
+
+@app.post("/api/payments/webhook", tags=["Subscriptions"])
+def payment_webhook(request: Request, payload: Dict[str, Any]):
+    """
+    نقطة تأكيد الدفع — تُستدعى من مزوّد الدفع (Stripe/PayPal) وليس من العميل.
+    الحماية: سر مشترك في الهيدر x-webhook-secret.
+    """
+    if not PAYMENT_WEBHOOK_SECRET:
+        raise HTTPException(503, "Webhook غير مهيأ.")
+    if request.headers.get("x-webhook-secret") != PAYMENT_WEBHOOK_SECRET:
+        raise HTTPException(401, "توقيع غير صالح.")
+
+    provider = str(payload.get("provider", "")).lower()
+    if provider not in WEBHOOK_ALLOWED_PROVIDERS:
+        raise HTTPException(400, "مزوّد غير مدعوم.")
+    provider_tx = str(payload.get("provider_transaction_id") or "")
+    user_id = payload.get("user_id")
+    amount = payload.get("amount")
+    status_value = str(payload.get("status", "paid")).lower()
+    if not user_id or amount is None:
+        raise HTTPException(400, "بيانات ناقصة: user_id و amount مطلوبان.")
+    if status_value not in ("paid", "completed"):
+        return ok({"ignored": True, "status": status_value})
+
+    tx = {
+        "user_id": user_id,
+        "provider": provider,
+        "provider_transaction_id": provider_tx or None,
+        "amount": float(amount),
+        "currency": str(payload.get("currency", "USD")),
+        "status": "paid",
+        "verified_at": iso(),
+    }
+    try:
+        record = first(run(svc().table("payment_transactions").insert(tx)))
+    except HTTPException as exc:
+        if "duplicate" in str(exc.detail).lower():
+            return ok({"duplicate": True})
+        raise
+
+    # تفعيل الاشتراك
+    sub_type = payload.get("subscription_type")
+    days = int(payload.get("days", 30))
+    if sub_type in ("verified", "vip"):
+        starts = now()
+        sub_body = {
+            "user_id": user_id,
+            "subscription_type": sub_type,
+            "price": float(amount),
+            "currency": tx["currency"],
+            "status": "active",
+            "starts_at": starts.isoformat(),
+            "ends_at": (starts + timedelta(days=days)).isoformat(),
+            "provider": provider,
+        }
+        try:
+            run(svc().table("subscriptions").insert(sub_body))
+        except HTTPException as exc:
+            log.warning("subscription activation failed: %s", exc.detail)
+        try:
+            badge = "official_verified" if sub_type == "verified" else "vip_gold"
+            run(
+                svc().table("user_achievement_badges").insert(
+                    {"user_id": user_id, "badge_code": badge, "badge_name": sub_type.capitalize()}
+                )
+            )
+        except HTTPException:
+            pass
+    return ok({"payment": record})
+
+
+@app.post("/api/verification/request", tags=["Subscriptions"])
+def request_verification(payload: VerifyRequestIn, user: Dict[str, Any] = Depends(get_current_user)):
+    body = {
+        "user_id": user["id"],
+        "request_type": payload.request_type,
+        "reason": payload.reason,
+        "evidence_url": payload.evidence_url,
+        "status": "pending",
+    }
+    item = first(run(svc().table("verification_requests").insert(body)))
+    return ok({"request": item, "note": "طلبك وصل للمراجعة."})
+
+
+@app.get("/api/verification/requests", tags=["Subscriptions"])
+def my_verification_requests(user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(
+        svc().table("verification_requests").select("*")
+        .eq("user_id", user["id"]).order("created_at", desc=True)
+    )
+    return ok(rows(res))
+
+
+# ====================================================================
+# 20) الدعم الفني + الإبلاغ + الإعلانات
+# ====================================================================
+
+
+@app.post("/api/support/tickets", tags=["Support"])
+def create_ticket(payload: TicketIn, user: Dict[str, Any] = Depends(get_current_user)):
+    body = {
+        "user_id": user["id"],
+        "subject": payload.subject.strip(),
+        "message": payload.message.strip(),
+        "status": "open",
+    }
+    ticket = first(run(user_db(user["token"]).table("support_tickets").insert(body)))
+    if not ticket:
+        raise HTTPException(400, "تعذر إنشاء التذكرة.")
+    return ok(ticket)
+
+
+@app.get("/api/support/tickets", tags=["Support"])
+def my_tickets(user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(
+        svc().table("support_tickets").select("*")
+        .eq("user_id", user["id"]).order("created_at", desc=True)
+    )
+    return ok(rows(res))
+
+
+@app.get("/api/support/tickets/{ticket_id}", tags=["Support"])
+def get_ticket(ticket_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    ticket = first(run(svc().table("support_tickets").select("*").eq("id", ticket_id).limit(1)))
+    if not ticket:
+        raise HTTPException(404, "التذكرة غير موجودة.")
+    if ticket.get("user_id") != user["id"] and not is_admin(user["id"]):
+        raise HTTPException(403, "ليست لك.")
+    return ok(ticket)
+
+
+@app.post("/api/reports", tags=["Support"])
+def report_content(payload: ReportIn, user: Dict[str, Any] = Depends(get_current_user)):
+    body = {
+        "user_id": user["id"],
+        "target_type": payload.target_type,
+        "target_id": payload.target_id,
+        "reason": payload.reason.strip(),
+    }
+    try:
+        item = first(run(user_db(user["token"]).table(TABLE_REPORTS).insert(body)))
+    except HTTPException as exc:
+        raise HTTPException(400, f"تعذر إرسال البلاغ: {sb_error(exc)}") from exc
+    return ok({"report": item, "note": "البلاغ وصل للمراجعة."})
+
+
+@app.get("/api/announcements", tags=["Announcements"])
+def announcements():
+    try:
+        res = run(
+            svc().table("announcements").select("*")
+            .eq("is_active", True).order("created_at", desc=True).limit(30)
+        )
+        return ok(rows(res))
+    except HTTPException:
+        return ok([])
+
+
+# ====================================================================
+# 21) الإعدادات: إشعارات + أجهزة
+# ====================================================================
+
+
+@app.get("/api/settings/notifications", tags=["Settings"])
+def get_notification_settings(user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(svc().table("user_notification_settings").select("*").eq("user_id", user["id"]).limit(1))
+    item = first(res)
+    if not item:
+        defaults = {
+            "user_id": user["id"],
+            "likes_enabled": True,
+            "comments_enabled": True,
+            "follows_enabled": True,
+            "messages_enabled": True,
+            "system_enabled": True,
+        }
+        try:
+            item = first(run(svc().table("user_notification_settings").insert(defaults)))
+        except HTTPException:
+            item = defaults
+    return ok(item)
+
+
+@app.put("/api/settings/notifications", tags=["Settings"])
+def update_notification_settings(
+    payload: NotificationSettingsIn, user: Dict[str, Any] = Depends(get_current_user)
+):
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not updates:
+        raise HTTPException(400, "لا تغييرات.")
+    updates["updated_at"] = iso()
+    res = run(svc().table("user_notification_settings").update(updates).eq("user_id", user["id"]))
+    if not rows(res):
+        updates["user_id"] = user["id"]
+        res = run(svc().table("user_notification_settings").insert(updates))
+    return ok(first(res))
+
+
+@app.get("/api/settings/devices", tags=["Settings"])
+def my_devices(user: Dict[str, Any] = Depends(get_current_user)):
+    res = run(
+        svc().table("user_devices").select("*")
+        .eq("user_id", user["id"]).order("last_seen_at", desc=True)
+    )
+    return ok(rows(res))
+
+
+@app.post("/api/settings/devices", tags=["Settings"])
+def register_device(
+    device_name: str = Form(default=""),
+    device_type: str = Form(default="phone"),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    body = {"user_id": user["id"], "device_name": device_name or "جهاز", "device_type": device_type, "last_seen_at": iso()}
+    item = first(run(svc().table("user_devices").insert(body)))
+    return ok(item)
+
+
+@app.delete("/api/settings/devices/{device_id}", tags=["Settings"])
+def revoke_device(device_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    run(
+        svc().table("user_devices").update({"revoked_at": iso()})
+        .eq("id", device_id).eq("user_id", user["id"])
+    )
+    return ok({"revoked": True})
+
+
+# ====================================================================
+# 22) لوحة الإدارة (admin)
+# ====================================================================
+
+
+@app.get("/api/admin/stats", tags=["Admin"])
+def admin_stats(admin: Dict[str, Any] = Depends(get_current_admin)):
+    def total(table: str) -> int:
+        try:
+            res = run(svc().table(table).select("id", count="exact").limit(1))
+            return int(getattr(res, "count", 0) or 0)
+        except HTTPException:
+            return 0
+
+    return ok(
+        {
+            "users": total(TABLE_PROFILES),
+            "posts": total(TABLE_POSTS),
+            "stories": total(TABLE_STORIES),
+            "messages": total(TABLE_MESSAGES),
+            "games": total(TABLE_GAMES),
+            "media": total(TABLE_MEDIA),
+            "tickets_open": len(
+                rows(run(svc().table("support_tickets").select("id").eq("status", "open").limit(500)))
+            ),
+            "verifications_pending": len(
+                rows(run(svc().table("verification_requests").select("id").eq("status", "pending").limit(500)))
+            ),
+            "errors_24h": len(
+                rows(
+                    run(
+                        svc().table("error_logs").select("id")
+                        .gte("created_at", (now() - timedelta(hours=24)).isoformat()).limit(500)
+                    )
+                )
+            ),
+            "time": iso(),
+        }
+    )
+
+
+@app.get("/api/admin/users", tags=["Admin"])
+def admin_users(q: Optional[str] = None, limit: int = 30, offset: int = 0, user: Dict[str, Any] = Depends(get_current_admin)):
+    limit, offset = page(limit, offset)
+    query = svc().table(TABLE_PROFILES).select("*").order("created_at", desc=True)
+    if q:
+        query = query.or_(f"username.ilike.%{q}%,display_name.ilike.%{q}%")
+    items = rows(run(query.range(offset, offset + limit - 1)))
+    for i in items:
+        i["points"] = points_balance(i["id"])
+    return ok(items)
+
+
+@app.patch("/api/admin/users/{user_id}", tags=["Admin"])
+def admin_patch_user(
+    user_id: str, payload: AdminUserPatchIn, admin: Dict[str, Any] = Depends(get_current_admin)
+):
+    if user_id == OWNER_USER_ID and admin["id"] != OWNER_USER_ID:
+        raise HTTPException(403, "ما تقدر تعدّل حساب المالك.")
+    updates: Dict[str, Any] = {}
+    if payload.account_status:
+        if payload.account_status not in ("active", "suspended", "banned", "deleted"):
+            raise HTTPException(400, "الحالة: active/suspended/banned/deleted")
+        updates["account_status"] = payload.account_status
+        updates["updated_at"] = iso()
+    if updates:
+        run(svc().table(TABLE_PROFILES).update(updates).eq("id", user_id))
+    if payload.ban is not None:
+        try:
+            svc().auth.admin.update_user_by_id(
+                user_id, {"ban_duration": "876000h" if payload.ban else "none"}
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("ban update failed: %s", exc)
+    return ok({"updated": updates, "banned": payload.ban})
+
+
+@app.get("/api/admin/error-logs", tags=["Admin"])
+def admin_error_logs(limit: int = 50, admin: Dict[str, Any] = Depends(get_current_admin)):
+    res = run(svc().table("error_logs").select("*").order("created_at", desc=True).limit(min(limit, 200)))
+    return ok(rows(res))
+
+
+@app.get("/api/admin/tickets", tags=["Admin"])
+def admin_tickets(status: Optional[str] = None, limit: int = 50, admin: Dict[str, Any] = Depends(get_current_admin)):
+    query = svc().table("support_tickets").select("*").order("created_at", desc=True)
+    if status:
+        query = query.eq("status", status)
+    return ok(rows(run(query.limit(min(limit, 200)))))
+
+
+@app.patch("/api/admin/tickets/{ticket_id}", tags=["Admin"])
+def admin_reply_ticket(
+    ticket_id: str, payload: TicketReplyIn, admin: Dict[str, Any] = Depends(get_current_admin)
+):
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if "status" in updates and updates["status"] not in ("open", "in_progress", "resolved", "closed"):
+        raise HTTPException(400, "حالة غير صحيحة.")
+    updates["updated_at"] = iso()
+    return ok(first(run(svc().table("support_tickets").update(updates).eq("id", ticket_id))))
+
+
+@app.get("/api/admin/verifications", tags=["Admin"])
+def admin_verifications(status: str = "pending", admin: Dict[str, Any] = Depends(get_current_admin)):
+    res = run(
+        svc().table("verification_requests").select("*")
+        .eq("status", status).order("created_at", desc=True).limit(200)
+    )
+    items = rows(res)
+    pm = profiles_map([i["user_id"] for i in items])
+    return ok([{**i, "profile": pm.get(i["user_id"])} for i in items])
+
+
+@app.post("/api/admin/verifications/{request_id}/approve", tags=["Admin"])
+def approve_verification(request_id: str, admin: Dict[str, Any] = Depends(get_current_admin)):
+    item = first(run(svc().table("verification_requests").select("*").eq("id", request_id).limit(1)))
+    if not item:
+        raise HTTPException(404, "الطلب غير موجود.")
+    run(
+        svc().table("verification_requests").update(
+            {"status": "approved", "reviewed_by": admin["id"], "reviewed_at": iso()}
+        ).eq("id", request_id)
+    )
+    try:
+        run(
+            svc().table("user_achievement_badges").insert(
+                {"user_id": item["user_id"], "badge_code": "official_verified", "badge_name": "Official"}
+            )
+        )
+    except HTTPException:
+        pass
+    return ok({"approved": True})
+
+
+@app.post("/api/admin/verifications/{request_id}/reject", tags=["Admin"])
+def reject_verification(request_id: str, admin: Dict[str, Any] = Depends(get_current_admin)):
+    run(
+        svc().table("verification_requests").update(
+            {"status": "rejected", "reviewed_by": admin["id"], "reviewed_at": iso()}
+        ).eq("id", request_id)
+    )
+    return ok({"rejected": True})
+
+
+@app.post("/api/admin/announcements", tags=["Admin"])
+def create_announcement(payload: AnnouncementIn, admin: Dict[str, Any] = Depends(get_current_admin)):
+    body = payload.model_dump()
+    body["created_by"] = admin["id"]
+    return ok(first(run(svc().table("announcements").insert(body))))
+
+
+@app.delete("/api/admin/announcements/{announcement_id}", tags=["Admin"])
+def delete_announcement(announcement_id: str, admin: Dict[str, Any] = Depends(get_current_admin)):
+    run(svc().table("announcements").delete().eq("id", announcement_id))
+    return ok({"deleted": True})
+
+
+@app.get("/api/admin/feature-flags", tags=["Admin"])
+def admin_feature_flags(admin: Dict[str, Any] = Depends(get_current_admin)):
+    return ok(rows(run(svc().table("platform_feature_flags").select("*"))))
+
+
+@app.post("/api/admin/feature-flags", tags=["Admin"])
+def set_feature_flag(payload: FeatureFlagIn, admin: Dict[str, Any] = Depends(get_current_admin)):
+    body = payload.model_dump()
+    body["updated_by"] = admin["id"]
+    body["updated_at"] = iso()
+    return ok(
+        first(run(svc().table("platform_feature_flags").upsert(body, on_conflict="feature_key")))
+    )
+
+
+@app.post("/api/admin/maintenance", tags=["Admin"])
+def set_maintenance(payload: MaintenanceIn, admin: Dict[str, Any] = Depends(get_current_admin)):
+    body = {
+        "started_by": admin["id"],
+        "reason": payload.reason,
+        "is_active": payload.is_active,
+        "started_at": iso(),
+    }
+    if not payload.is_active:
+        body["ended_by"] = admin["id"]
+        body["ended_at"] = iso()
+    return ok(first(run(svc().table("maintenance_events").insert(body))))
+
+
+@app.get("/api/admin/maintenance", tags=["Admin"])
+def maintenance_state():
+    try:
+        item = first(
+            run(
+                svc().table("maintenance_events").select("*")
+                .eq("is_active", True).order("started_at", desc=True).limit(1)
+            )
+        )
+        return ok({"maintenance": bool(item), "event": item})
+    except HTTPException:
+        return ok({"maintenance": False, "event": None})
+
+
+@app.post("/api/admin/games", tags=["Admin"])
+def create_game(payload: GameIn, admin: Dict[str, Any] = Depends(get_current_admin)):
+    return ok(first(run(svc().table(TABLE_GAMES).insert(payload.model_dump()))))
+
+
+@app.patch("/api/admin/games/{game_id}", tags=["Admin"])
+def update_game(game_id: str, payload: GameIn, admin: Dict[str, Any] = Depends(get_current_admin)):
+    return ok(first(run(svc().table(TABLE_GAMES).update(payload.model_dump()).eq("id", game_id))))
+
+
+@app.delete("/api/admin/games/{game_id}", tags=["Admin"])
+def delete_game(game_id: str, admin: Dict[str, Any] = Depends(get_current_admin)):
+    run(svc().table(TABLE_GAMES).update({"is_active": False}).eq("id", game_id))
+    return ok({"disabled": True})
+
+
+@app.post("/api/admin/points/grant", tags=["Admin"])
+def admin_grant_points(payload: GrantPointsIn, admin: Dict[str, Any] = Depends(get_current_admin)):
+    added = award_points(
+        payload.user_id, payload.amount, "admin_grant", payload.reason, str(uuid.uuid4())
+    )
+    return ok({"granted": added, "amount": payload.amount, "points": points_balance(payload.user_id)})
+
+
+@app.get("/api/admin/media-sources", tags=["Admin"])
+def admin_media_sources(admin: Dict[str, Any] = Depends(get_current_admin)):
+    return ok(rows(run(svc().table("media_sources").select("*"))))
+
+
+@app.post("/api/admin/media-sources/{source_id}/sync", tags=["Admin"])
+def start_sync(source_id: str, admin: Dict[str, Any] = Depends(get_current_admin)):
+    """تسجيل عملية مزامنة (المزامنة الفعلية عبر عامل خارجي)."""
+    run_id = first(
+        run(
+            svc().table("content_sync_runs").insert(
+                {"source_id": source_id, "status": "pending", "started_at": iso()}
+            )
+        )
+    )
+    return ok({"run": run_id, "note": "سُجّلت المزامنة. شغّل العامل الخارجي لتنفيذها."})
+
+
+# ====================================================================
+# 23) تشغيل مباشر
+# ====================================================================
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False)
